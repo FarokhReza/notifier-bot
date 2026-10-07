@@ -5,6 +5,7 @@ from aiogram.fsm.context import FSMContext
 
 from app.core.users import get_or_create_user
 from app.ui.keyboards import main_menu_kb
+from app.handlers._views import build_today_view, build_habits_view, build_tasks_view
 
 router = Router(name="start")
 
@@ -25,12 +26,36 @@ async def cmd_menu(message: Message):
     await message.answer("Main menu:", reply_markup=main_menu_kb())
 
 
+@router.message(Command("today"))
+async def cmd_today(message: Message):
+    text, kb = await build_today_view(message.from_user.id)
+    await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+@router.message(Command("habits"))
+async def cmd_habits(message: Message):
+    text, kb = await build_habits_view(message.from_user.id)
+    await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+@router.message(Command("tasks"))
+async def cmd_tasks(message: Message):
+    text, kb = await build_tasks_view(message.from_user.id)
+    await message.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
 @router.message(Command("help"))
 async def cmd_help(message: Message):
     await message.answer(
         "<b>Commands</b>\n"
-        "/start /menu /cancel\n\n"
-        "<b>Habits</b> — recurring trackers.\n"
+        "/start   — register + main menu\n"
+        "/menu    — main menu\n"
+        "/today   — today's habits\n"
+        "/habits  — manage habits\n"
+        "/tasks   — manage tasks\n"
+        "/cancel  — abort current flow\n"
+        "/help    — this message\n\n"
+        "<b>Habits</b> — recurring trackers (do / don't).\n"
         "<b>Tasks</b> — one-off items with deadlines.\n"
         "<b>Categories</b> — folders for both.",
         parse_mode="HTML",

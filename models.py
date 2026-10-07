@@ -1,11 +1,17 @@
 import enum
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
     BigInteger, Boolean, Column, Date, DateTime, Enum, ForeignKey,
-    Integer, String, Text, Time, UniqueConstraint, Index, CheckConstraint, JSON,
+    Integer, String, Text, Time, UniqueConstraint, Index, CheckConstraint,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, relationship
+
+
+def utcnow() -> datetime:
+    """Timezone-aware UTC now. Used as a column default everywhere."""
+    return datetime.now(timezone.utc)
 
 
 class Base(DeclarativeBase):
@@ -23,15 +29,15 @@ class HabitKind(str, enum.Enum):
 class TrackingMode(str, enum.Enum):
     """How a habit is measured. Only BINARY used today.
     COUNTER / DURATION / CHECKLIST reserved for future."""
-    BINARY    = "binary"      # done / not done
-    COUNTER   = "counter"     # e.g. 6/8 glasses of water
-    DURATION  = "duration"    # e.g. 30 min of reading
-    CHECKLIST = "checklist"   # e.g. 5 sub-items all checked
+    BINARY    = "binary"
+    COUNTER   = "counter"
+    DURATION  = "duration"
+    CHECKLIST = "checklist"
 
 
 class HabitFrequency(str, enum.Enum):
-    DAILY        = "daily"         # every day
-    WEEKLY_QUOTA = "weekly_quota"  # N times this week (gym 3x)
+    DAILY        = "daily"
+    WEEKLY_QUOTA = "weekly_quota"
 
 
 class LogStatus(str, enum.Enum):
@@ -55,7 +61,7 @@ class User(Base):
     telegram_id = Column(BigInteger, primary_key=True)
     username    = Column(String(128), nullable=True)
     timezone    = Column(String(64), nullable=False, default="UTC")
-    created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at  = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     categories = relationship("Category", back_populates="user", cascade="all, delete-orphan")
     habits     = relationship("Habit",    back_populates="user", cascade="all, delete-orphan")
@@ -77,7 +83,7 @@ class Category(Base):
     emoji      = Column(String(8),  nullable=True)
     is_global  = Column(Boolean, nullable=False, default=False)
     sort_order = Column(Integer, nullable=False, default=100)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     user   = relationship("User", back_populates="categories")
     habits = relationship("Habit", back_populates="category")
@@ -86,7 +92,8 @@ class Category(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "name", name="uq_category_user_name"),
         CheckConstraint(
-            "(is_global = 1 AND user_id IS NULL) OR (is_global = 0 AND user_id IS NOT NULL)",
+            "(is_global = true AND user_id IS NULL) "
+            "OR (is_global = false AND user_id IS NOT NULL)",
             name="ck_category_scope",
         ),
     )
@@ -107,7 +114,7 @@ class Habit(Base):
     name        = Column(String(128), nullable=False)
     description = Column(Text, nullable=True)
 
-    kind        = Column(Enum(HabitKind), nullable=False)          # DO / DONT
+    kind        = Column(Enum(HabitKind), nullable=False)
     tracking    = Column(Enum(TrackingMode), nullable=False, default=TrackingMode.BINARY)
     frequency   = Column(Enum(HabitFrequency), nullable=False, default=HabitFrequency.DAILY)
 
@@ -119,10 +126,10 @@ class Habit(Base):
     unit         = Column(String(16), nullable=True)   # e.g. "glasses", "min"
 
     # Reserved for CHECKLIST mode — list of sub-item strings
-    checklist    = Column(JSON, nullable=True)
+    checklist    = Column(JSONB, nullable=True)
 
     is_active   = Column(Boolean, nullable=False, default=True)
-    created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at  = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     user      = relationship("User", back_populates="habits")
     category  = relationship("Category", back_populates="habits")
@@ -154,10 +161,10 @@ class HabitLog(Base):
     value      = Column(Integer, nullable=True)
 
     # Free-form extras (checklist results, mood, etc.) — future-proof
-    meta       = Column(JSON, nullable=True)
+    meta       = Column(JSONB, nullable=True)
 
     note       = Column(Text, nullable=True)
-    logged_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
+    logged_at  = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     habit = relationship("Habit", back_populates="logs")
     user  = relationship("User",  back_populates="logs")
@@ -184,14 +191,13 @@ class Task(Base):
 
     status      = Column(Enum(TaskStatus), nullable=False, default=TaskStatus.OPEN)
 
-    due_at      = Column(DateTime, nullable=True, index=True)   # "until a certain time"
-    completed_at = Column(DateTime, nullable=True)
-
-    created_at  = Column(DateTime, default=datetime.utcnow, nullable=False)
+    due_at       = Column(DateTime(timezone=True), nullable=True, index=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at   = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     # Reserved for later — priority, subtasks, tags. Not used now.
-    priority    = Column(Integer, nullable=True)
-    tags        = Column(JSON, nullable=True)
+    priority = Column(Integer, nullable=True)
+    tags     = Column(JSONB, nullable=True)
 
     user      = relationship("User", back_populates="tasks")
     category  = relationship("Category", back_populates="tasks")
@@ -208,23 +214,23 @@ class Task(Base):
 class Reminder(Base):
     __tablename__ = "reminders"
 
-    id         = Column(Integer, primary_key=True, autoincrement=True)
-    user_id    = Column(BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"),
-                        nullable=False, index=True)
+    id      = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(BigInteger, ForeignKey("users.telegram_id", ondelete="CASCADE"),
+                     nullable=False, index=True)
 
     # Exactly one of these should be set (or none for a general ping):
-    habit_id   = Column(Integer, ForeignKey("habits.id", ondelete="CASCADE"), nullable=True)
-    task_id    = Column(Integer, ForeignKey("tasks.id",  ondelete="CASCADE"), nullable=True)
+    habit_id = Column(Integer, ForeignKey("habits.id", ondelete="CASCADE"), nullable=True)
+    task_id  = Column(Integer, ForeignKey("tasks.id",  ondelete="CASCADE"), nullable=True)
 
     # For habits: HH:MM in user's timezone, repeated on selected weekdays.
     # For tasks: leave time_of_day NULL and use fire_at instead (one-shot).
     time_of_day  = Column(Time, nullable=True)
-    days_of_week = Column(String(20), nullable=True)   # "0,1,2,3,4,5,6" Mon=0
-    fire_at      = Column(DateTime, nullable=True)     # one-shot absolute time
+    days_of_week = Column(String(20), nullable=True)     # "0,1,2,3,4,5,6" Mon=0
+    fire_at      = Column(DateTime(timezone=True), nullable=True)
 
-    message    = Column(Text, nullable=True)           # custom text, else default
+    message    = Column(Text, nullable=True)
     is_active  = Column(Boolean, nullable=False, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     user  = relationship("User",  back_populates="reminders")
     habit = relationship("Habit", back_populates="reminders")

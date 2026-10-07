@@ -32,6 +32,8 @@ ENV/
 *.sqlite
 *.sqlite3
 
+scripts.py
+
 # --- IDE / editors ---
 .idea/
 .vscode/

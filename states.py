@@ -1,9 +1,20 @@
 from aiogram.fsm.state import State, StatesGroup
 
-class TaskStates(StatesGroup):
-    waiting_for_title = State()
-    waiting_for_scope = State()
 
-class HabitStates(StatesGroup):
-    waiting_for_title = State()
-    waiting_for_time = State()
+class HabitCreateStates(StatesGroup):
+    name          = State()
+    kind          = State()
+    frequency     = State()
+    quota         = State()
+    category      = State()
+    reminder_time = State()
+
+
+class TaskCreateStates(StatesGroup):
+    title    = State()
+    category = State()
+    due      = State()
+
+
+class CategoryCreateStates(StatesGroup):
+    name = State()

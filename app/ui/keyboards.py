@@ -1,0 +1,82 @@
+"""All inline keyboard builders. Handlers import from here.
+
+Keeps callback_data prefixes consistent across the codebase.
+"""
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from sqlalchemy import select, or_
+
+from database import AsyncSessionLocal
+from models import Category
+
+
+# ----------------------------------------------------------------
+# Generic
+# ----------------------------------------------------------------
+def main_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ Today",      callback_data="menu:today"),
+            InlineKeyboardButton(text="📋 Habits",     callback_data="menu:habits"),
+        ],
+        [
+            InlineKeyboardButton(text="🗂 Tasks",      callback_data="menu:tasks"),
+            InlineKeyboardButton(text="📁 Categories", callback_data="menu:categories"),
+        ],
+        [
+            InlineKeyboardButton(text="📊 Stats",      callback_data="menu:stats"),
+            InlineKeyboardButton(text="⚙️ Settings",   callback_data="menu:settings"),
+        ],
+    ])
+
+
+def back_kb(target: str = "menu:root") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ Back", callback_data=target)],
+    ])
+
+
+def cancel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")],
+    ])
+
+
+# ----------------------------------------------------------------
+# Habit creation flow
+# ----------------------------------------------------------------
+def habit_kind_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ DO — build this", callback_data="habit_kind:do")],
+        [InlineKeyboardButton(text="🚫 DON'T — avoid",   callback_data="habit_kind:dont")],
+        [InlineKeyboardButton(text="❌ Cancel",          callback_data="flow:cancel")],
+    ])
+
+
+def habit_frequency_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📅 Every day",      callback_data="habit_freq:daily")],
+        [InlineKeyboardButton(text="🎯 N times a week", callback_data="habit_freq:weekly_quota")],
+        [InlineKeyboardButton(text="❌ Cancel",         callback_data="flow:cancel")],
+    ])
+
+
+# ----------------------------------------------------------------
+# Category picker (shared by habit + task flows)
+# ----------------------------------------------------------------
+async def category_picker_kb(user_id: int, prefix: str) -> InlineKeyboardMarkup:
+    """prefix = 'habit_cat' or 'task_cat' — controls the callback_data shape."""
+    async with AsyncSessionLocal() as db:
+        cats = (await db.execute(
+            select(Category)
+            .where(or_(Category.is_global == True, Category.user_id == user_id))
+            .order_by(Category.is_global.desc(), Category.sort_order, Category.name)
+        )).scalars().all()
+
+    rows = [[InlineKeyboardButton(
+        text=f"{c.emoji or ''} {c.name}".strip(),
+        callback_data=f"{prefix}:{c.id}",
+    )] for c in cats]
+
+    rows.append([InlineKeyboardButton(text="⏭ Skip",   callback_data=f"{prefix}:none")])
+    rows.append([InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

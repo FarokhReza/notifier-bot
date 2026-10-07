@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
-from pytz import timezone as pytz_timezone
+
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
 from database import AsyncSessionLocal
@@ -15,7 +16,8 @@ async def get_user_tz(tg_id: int):
         result = await db.execute(select(User).where(User.telegram_id == tg_id))
         user = result.scalar_one_or_none()
         tz_name = user.timezone if user else "UTC"
+
     try:
-        return pytz_timezone(tz_name)
-    except Exception:
-        return pytz_timezone("UTC")
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("UTC")

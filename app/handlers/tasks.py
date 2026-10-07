@@ -15,33 +15,9 @@ router = Router(name="tasks")
 
 
 @router.callback_query(F.data == "menu:tasks")
-async def tasks_menu(cb: CallbackQuery):
-    async with AsyncSessionLocal() as db:
-        rows = (await db.execute(
-            select(Task, Category)
-            .outerjoin(Category, Task.category_id == Category.id)
-            .where(Task.user_id == cb.from_user.id, Task.status == TaskStatus.OPEN)
-            .order_by(Task.due_at.is_(None), Task.due_at, Task.created_at)
-        )).all()
-
-    if not rows:
-        text = "No open tasks."
-    else:
-        lines = ["<b>Open tasks</b>\n"]
-        for t, c in rows:
-            due = f" · due {t.due_at.strftime('%a %d %b %H:%M')}" if t.due_at else ""
-            cat = f"[{c.name}] " if c else ""
-            lines.append(f"• {cat}<b>{t.title}</b>{due}")
-        text = "\n".join(lines)
-
-    kb_rows = [[InlineKeyboardButton(text="➕ New task", callback_data="task:new")]]
-    for t, _ in rows:
-        kb_rows.append([InlineKeyboardButton(
-            text=f"⚙️ {t.title[:40]}", callback_data=f"task:open:{t.id}")])
-    kb_rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="menu:root")])
-
-    await cb.message.edit_text(text, parse_mode="HTML",
-                               reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows))
+async def tasks_menu_cb(cb: CallbackQuery):
+    text, kb = await build_tasks_view(cb.from_user.id)
+    await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     await cb.answer()
 
 
