@@ -233,7 +233,7 @@ async def habit_reminder_time(msg: Message, state: FSMContext):
         await db.refresh(rem)
         rid = rem.id
 
-    schedule_habit_reminder(rid, msg.from_user.id, hid, t)
+    await schedule_habit_reminder(rid, msg.from_user.id, hid, t)
     await state.clear()
     await msg.answer(
         f"🔔 Reminder set for <b>{t.strftime('%H:%M')}</b>.",

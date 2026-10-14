@@ -80,3 +80,43 @@ async def category_picker_kb(user_id: int, prefix: str) -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton(text="⏭ Skip",   callback_data=f"{prefix}:none")])
     rows.append([InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+# ----------------------------------------------------------------
+# Settings / timezone picker
+# ----------------------------------------------------------------
+def settings_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🌍 Change timezone", callback_data="settings:tz")],
+        [InlineKeyboardButton(text="⬅️ Back",           callback_data="menu:root")],
+    ])
+
+
+COMMON_TIMEZONES = [
+    ("🇮🇷 Tehran",       "Asia/Tehran"),
+    ("🇦🇪 Dubai",        "Asia/Dubai"),
+    ("🇹🇷 Istanbul",     "Europe/Istanbul"),
+    ("🇬🇧 London",       "Europe/London"),
+    ("🇩🇪 Berlin",       "Europe/Berlin"),
+    ("🇺🇸 New York",     "America/New_York"),
+    ("🇺🇸 Los Angeles",  "America/Los_Angeles"),
+    ("🇯🇵 Tokyo",        "Asia/Tokyo"),
+    ("🇮🇳 Kolkata",      "Asia/Kolkata"),
+    ("🌐 UTC",           "UTC"),
+]
+
+
+def timezone_picker_kb() -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=label, callback_data=f"tz_pick:{tz}")]
+        for label, tz in COMMON_TIMEZONES
+    ]
+    rows.append([InlineKeyboardButton(text="✏️ Enter manually",
+                                      callback_data="tz_pick:__manual__")])
+    rows.append([InlineKeyboardButton(text="❌ Cancel",
+                                      callback_data="menu:settings")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def welcome_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="▶️ Get started", callback_data="welcome:continue")],
+    ])

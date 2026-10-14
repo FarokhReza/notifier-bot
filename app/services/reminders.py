@@ -12,7 +12,7 @@ async def create_habit_reminder(user_id: int, habit_id: int, t) -> Reminder:
         db.add(rem)
         await db.commit()
         await db.refresh(rem)
-    schedule_habit_reminder(rem.id, user_id, habit_id, t)
+    await schedule_habit_reminder(rem.id, user_id, habit_id, t)
     return rem
 
 

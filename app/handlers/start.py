@@ -1,73 +1,65 @@
 from aiogram import Router, F
 from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 
 from app.core.users import get_or_create_user
-from app.ui.keyboards import main_menu_kb
+from app.ui.keyboards import main_menu_kb, welcome_kb
 from app.handlers._views import build_today_view, build_habits_view, build_tasks_view
 
 router = Router(name="start")
 
 
+WELCOME_TEXT = (
+    "👋 <b>Welcome to your Habit Tracker!</b>\n\n"
+
+    "I help you <b>build good habits</b> and <b>quit bad ones</b> "
+    "by sending daily reminders and keeping score.\n\n"
+
+    "<b>What I do</b>\n"
+    "• ✅ Track habits you want to build (\"read 10 pages\", \"gym 3×/week\")\n"
+    "• 🚫 Track vices you want to avoid (\"no porn\", \"no smoking\")\n"
+    "• 🗂 Manage one-off tasks with deadlines\n"
+    "• 🔔 Ping you at the times you choose — in your timezone\n"
+    "• 📊 Show your streaks and weekly progress\n\n"
+
+    "<b>How it works</b>\n"
+    "1. Pick a category (Health, Vices, Mind, …)\n"
+    "2. Add a habit — say whether it's a DO or a DON'T\n"
+    "3. Choose how often and when you want the reminder\n"
+    "4. Check in daily by tapping ✅ or ❌\n\n"
+
+    "That's it. Ready to start?"
+)
+
+
 @router.message(Command("start"))
 async def cmd_start(message: Message):
-    await get_or_create_user(message.from_user)
+    user, created = await get_or_create_user(message.from_user)
+
+    if created:
+        # First time — show welcome, don't show the menu yet
+        await message.answer(
+            WELCOME_TEXT,
+            parse_mode="HTML",
+            reply_markup=welcome_kb(),
+        )
+        return
+
+    # Returning user — straight to menu
     await message.answer(
-        f"Hi {message.from_user.first_name} 👋\n\n"
-        "I track your <b>habits</b> (do / don't) and one-off <b>tasks</b> with deadlines.",
-        parse_mode="HTML",
+        f"Welcome back, {message.from_user.first_name} 👋",
         reply_markup=main_menu_kb(),
     )
 
 
-@router.message(Command("menu"))
-async def cmd_menu(message: Message):
-    await message.answer("Main menu:", reply_markup=main_menu_kb())
-
-
-@router.message(Command("today"))
-async def cmd_today(message: Message):
-    text, kb = await build_today_view(message.from_user.id)
-    await message.answer(text, parse_mode="HTML", reply_markup=kb)
-
-
-@router.message(Command("habits"))
-async def cmd_habits(message: Message):
-    text, kb = await build_habits_view(message.from_user.id)
-    await message.answer(text, parse_mode="HTML", reply_markup=kb)
-
-
-@router.message(Command("tasks"))
-async def cmd_tasks(message: Message):
-    text, kb = await build_tasks_view(message.from_user.id)
-    await message.answer(text, parse_mode="HTML", reply_markup=kb)
-
-
-@router.message(Command("help"))
-async def cmd_help(message: Message):
-    await message.answer(
-        "<b>Commands</b>\n"
-        "/start   — register + main menu\n"
-        "/menu    — main menu\n"
-        "/today   — today's habits\n"
-        "/habits  — manage habits\n"
-        "/tasks   — manage tasks\n"
-        "/cancel  — abort current flow\n"
-        "/help    — this message\n\n"
-        "<b>Habits</b> — recurring trackers (do / don't).\n"
-        "<b>Tasks</b> — one-off items with deadlines.\n"
-        "<b>Categories</b> — folders for both.",
+@router.callback_query(F.data == "welcome:continue")
+async def welcome_continue(cb: CallbackQuery):
+    await cb.message.edit_text(
+        "Great. Here's your main menu — pick anything to get started.\n\n"
+        "<i>Tip: begin with ⚙️ Settings → change timezone so reminders "
+        "fire at the right local time.</i>",
         parse_mode="HTML",
+        reply_markup=main_menu_kb(),
     )
-
-
-@router.message(Command("cancel"))
-@router.callback_query(F.data == "flow:cancel")
-async def cmd_cancel(event, state: FSMContext):
-    await state.clear()
-    if isinstance(event, CallbackQuery):
-        await event.message.answer("Cancelled.", reply_markup=main_menu_kb())
-        await event.answer()
-    else:
-        await event.answer("Cancelled.", reply_markup=main_menu_kb())
+    await cb.answer()

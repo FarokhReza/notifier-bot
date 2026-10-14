@@ -18,3 +18,6 @@ class TaskCreateStates(StatesGroup):
 
 class CategoryCreateStates(StatesGroup):
     name = State()
+
+class SettingsStates(StatesGroup):
+    waiting_for_timezone = State()
