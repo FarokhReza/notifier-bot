@@ -10,6 +10,11 @@ class HabitCreateStates(StatesGroup):
     reminder_time = State()
 
 
+class HabitReminderEditStates(StatesGroup):
+    """Input state when changing the reminder time of an existing habit."""
+    time = State()
+
+
 class TaskCreateStates(StatesGroup):
     title    = State()
     category = State()

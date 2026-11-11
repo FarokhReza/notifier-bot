@@ -2,7 +2,10 @@
 
 Keeps callback_data prefixes consistent across the codebase.
 """
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import (
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton,
+)
 from sqlalchemy import select, or_
 
 from database import AsyncSessionLocal
@@ -12,6 +15,16 @@ from models import Category
 # ----------------------------------------------------------------
 # Generic
 # ----------------------------------------------------------------
+def home_nav_kb() -> ReplyKeyboardMarkup:
+    """Persistent Telegram keyboard below the chat, even after reminders."""
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="🏠 Home")]],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Tap 🏠 Home to open the menu",
+    )
+
+
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [

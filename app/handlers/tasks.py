@@ -10,6 +10,7 @@ from states import TaskCreateStates
 from app.core.time import get_user_tz, utcnow
 from app.ui.keyboards import main_menu_kb, cancel_kb, category_picker_kb
 from app.services.scheduler import schedule_task_reminder
+from app.handlers._views import build_tasks_view
 
 router = Router(name="tasks")
 
@@ -52,7 +53,7 @@ async def task_done(cb: CallbackQuery):
             t.completed_at = utcnow()
             await db.commit()
     await cb.answer("Completed!")
-    await tasks_menu(cb)
+    await tasks_menu_cb(cb)
 
 
 @router.callback_query(F.data.startswith("task:delete:"))
@@ -63,7 +64,7 @@ async def task_delete(cb: CallbackQuery):
             Task.id == tid, Task.user_id == cb.from_user.id))
         await db.commit()
     await cb.answer("Deleted.")
-    await tasks_menu(cb)
+    await tasks_menu_cb(cb)
 
 
 # ============ Create flow ============

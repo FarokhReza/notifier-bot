@@ -1,65 +1,73 @@
+"""Daily reminders, interactive habit check-ins, and one-time 23:55 follow-ups."""
+
 import logging
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from html import escape
 from zoneinfo import ZoneInfo
 
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from sqlalchemy import select
 
 from database import AsyncSessionLocal
-from models import Habit, Task, Reminder, User, HabitKind, TaskStatus
+from models import Habit, HabitKind, HabitLog, Reminder, Task, TaskStatus, User
 from app.bot import bot, scheduler
-
-from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.date import DateTrigger
-
+from app.ui.keyboards import home_nav_kb
 
 log = logging.getLogger("scheduler")
+LATER_PREFIX = "habit_later:"
+LATER_TIME = time(23, 55)
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-# ----------------------------------------------------------------
-# Fire functions
-# ----------------------------------------------------------------
-async def fire_habit_reminder(user_id: int, habit_id: int) -> None:
-    async with AsyncSessionLocal() as db:
-        h = (await db.execute(
-            select(Habit).where(Habit.id == habit_id)
-        )).scalar_one_or_none()
-    if not h or not h.is_active:
-        return
-    tag = "🚫" if h.kind == HabitKind.DONT else "✅"
+def _later_message(day: date) -> str:
+    return f"{LATER_PREFIX}{day.isoformat()}"
+
+
+def _later_day(message: str | None) -> date | None:
+    if not message or not message.startswith(LATER_PREFIX):
+        return None
     try:
-        await bot.send_message(
-            user_id,
-            f"⏰ <b>{tag} {h.name}</b>\nTime for your check-in.",
-            parse_mode="HTML",
-        )
-    except Exception as e:
-        log.warning("habit reminder failed for %s: %s", user_id, e)
+        return date.fromisoformat(message[len(LATER_PREFIX):])
+    except ValueError:
+        return None
 
 
-async def fire_task_reminder(user_id: int, task_id: int) -> None:
-    async with AsyncSessionLocal() as db:
-        t = (await db.execute(
-            select(Task).where(Task.id == task_id)
-        )).scalar_one_or_none()
-    if not t or t.status != TaskStatus.OPEN:
-        return
-    try:
-        await bot.send_message(
-            user_id,
-            f"⏳ <b>Task due soon:</b> {t.title}",
-            parse_mode="HTML",
-        )
-    except Exception as e:
-        log.warning("task reminder failed for %s: %s", user_id, e)
+def _later_job_id(habit_id: int, day: date) -> str:
+    # One scheduler job per habit and local calendar day, even after repeated taps.
+    return f"habit_later_{habit_id}_{day:%Y%m%d}"
 
 
-# ----------------------------------------------------------------
-# Helpers
-# ----------------------------------------------------------------
+def _later_run_at(day: date, tz: ZoneInfo) -> datetime:
+    """23:55 on the given calendar day in this user's timezone, expressed as UTC."""
+    return datetime.combine(day, LATER_TIME, tzinfo=tz).astimezone(timezone.utc)
+
+
+def habit_checkin_keyboard(
+    habit_id: int, kind: HabitKind, day: date, *, allow_later: bool
+) -> InlineKeyboardMarkup:
+    token = f"habit_ping:{habit_id}:{day:%Y%m%d}"
+    if kind == HabitKind.DONT:
+        yes_label, no_label = "🟢 Clean", "🔴 Failed"
+    else:
+        yes_label, no_label = "✅ Done", "❌ Missed"
+
+    rows = [[
+        InlineKeyboardButton(text=yes_label, callback_data=f"{token}:done"),
+        InlineKeyboardButton(text=no_label, callback_data=f"{token}:missed"),
+    ]]
+    if allow_later:
+        rows.append([InlineKeyboardButton(
+            text="🕒 Later (23:55)", callback_data=f"{token}:later"
+        )])
+    rows.append([InlineKeyboardButton(text="🏠 Home", callback_data="menu:root")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 async def _user_tz_name(user_id: int) -> str:
     async with AsyncSessionLocal() as db:
         user = (await db.execute(
@@ -75,13 +83,173 @@ def _safe_zone(tz_name: str) -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
-# ----------------------------------------------------------------
-# Schedule helpers
-# ----------------------------------------------------------------
+async def fire_habit_reminder(user_id: int, habit_id: int) -> None:
+    """Send regular reminder with buttons; skip if already logged today."""
+    tz = _safe_zone(await _user_tz_name(user_id))
+    day = datetime.now(tz).date()
+    async with AsyncSessionLocal() as db:
+        habit = (await db.execute(select(Habit).where(
+            Habit.id == habit_id, Habit.user_id == user_id, Habit.is_active.is_(True)
+        ))).scalar_one_or_none()
+        logged = (await db.execute(select(HabitLog.id).where(
+            HabitLog.habit_id == habit_id,
+            HabitLog.user_id == user_id,
+            HabitLog.log_date == day,
+        ))).scalar_one_or_none() if habit else None
+    if not habit or logged is not None:
+        return
+
+    tag = "🚫" if habit.kind == HabitKind.DONT else "✅"
+    can_defer = datetime.now(tz).time() < LATER_TIME
+    try:
+        await bot.send_message(
+            user_id,
+            f"⏰ <b>{tag} {escape(habit.name)}</b>\nHow did it go today?",
+            parse_mode="HTML",
+            reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=can_defer),
+        )
+    except Exception as exc:
+        log.warning("habit reminder failed for %s: %s", user_id, exc)
+
+
+async def fire_task_reminder(user_id: int, task_id: int) -> None:
+    async with AsyncSessionLocal() as db:
+        task = (await db.execute(select(Task).where(
+            Task.id == task_id, Task.user_id == user_id
+        ))).scalar_one_or_none()
+    if not task or task.status != TaskStatus.OPEN:
+        return
+    try:
+        await bot.send_message(
+            user_id,
+            f"⏳ <b>Task due soon:</b> {escape(task.title)}",
+            parse_mode="HTML",
+            reply_markup=home_nav_kb(),
+        )
+    except Exception as exc:
+        log.warning("task reminder failed for %s: %s", user_id, exc)
+
+
+def _schedule_later_job(reminder_id: int, habit_id: int, day: date, run_at: datetime) -> None:
+    scheduler.add_job(
+        fire_later_habit_reminder,
+        trigger=DateTrigger(run_date=run_at),
+        args=[reminder_id],
+        id=_later_job_id(habit_id, day),
+        replace_existing=True,
+    )
+
+
+async def defer_habit_until_2355(user_id: int, habit_id: int, day: date) -> str:
+    """Return 'scheduled', 'logged', 'expired', or 'missing'.
+
+    A separate one-shot Reminder row stores the follow-up. Its message contains
+    the local calendar day. This survives restarts without a schema migration.
+    """
+    tz = _safe_zone(await _user_tz_name(user_id))
+    now = utcnow()
+    fire_at = _later_run_at(day, tz)
+    if day != now.astimezone(tz).date() or fire_at <= now:
+        return "expired"
+
+    async with AsyncSessionLocal() as db:
+        # Serialize concurrent 'Later' taps for the same habit (Postgres row lock).
+        habit = (await db.execute(select(Habit).where(
+            Habit.id == habit_id, Habit.user_id == user_id,
+            Habit.is_active.is_(True)
+        ).with_for_update())).scalar_one_or_none()
+        if habit is None:
+            return "missing"
+        logged = (await db.execute(select(HabitLog.id).where(
+            HabitLog.habit_id == habit_id, HabitLog.user_id == user_id,
+            HabitLog.log_date == day,
+        ))).scalar_one_or_none()
+        if logged is not None:
+            return "logged"
+
+        existing = (await db.execute(select(Reminder).where(
+            Reminder.habit_id == habit_id,
+            Reminder.user_id == user_id,
+            Reminder.message == _later_message(day),
+            Reminder.is_active.is_(True),
+        ).order_by(Reminder.id).limit(1))).scalar_one_or_none()
+        if existing is None:
+            existing = Reminder(
+                user_id=user_id, habit_id=habit_id,
+                message=_later_message(day), fire_at=fire_at,
+                is_active=True,
+            )
+            db.add(existing)
+            await db.flush()
+        else:
+            existing.fire_at = fire_at
+        reminder_id = existing.id
+        await db.commit()
+
+    _schedule_later_job(reminder_id, habit_id, day, fire_at)
+    return "scheduled"
+
+
+async def cancel_later_habit_reminder(user_id: int, habit_id: int, day: date) -> None:
+    """Stop a deferred notification when user checks in from any screen."""
+    async with AsyncSessionLocal() as db:
+        rems = (await db.execute(select(Reminder).where(
+            Reminder.user_id == user_id,
+            Reminder.habit_id == habit_id,
+            Reminder.message == _later_message(day),
+            Reminder.is_active.is_(True),
+        ))).scalars().all()
+        for rem in rems:
+            rem.is_active = False
+        if rems:
+            await db.commit()
+    job_id = _later_job_id(habit_id, day)
+    if scheduler.get_job(job_id):
+        scheduler.remove_job(job_id)
+
+
+async def fire_later_habit_reminder(reminder_id: int) -> None:
+    """Send one follow-up at 23:55, but only if today's log is still empty."""
+    async with AsyncSessionLocal() as db:
+        rem = (await db.execute(select(Reminder).where(
+            Reminder.id == reminder_id,
+            Reminder.is_active.is_(True)
+        ).with_for_update())).scalar_one_or_none()
+        if rem is None:
+            return
+        day = _later_day(rem.message)
+        if day is None or rem.habit_id is None:
+            return
+        habit = (await db.execute(select(Habit).where(
+            Habit.id == rem.habit_id, Habit.user_id == rem.user_id,
+            Habit.is_active.is_(True)
+        ))).scalar_one_or_none()
+        logged = (await db.execute(select(HabitLog.id).where(
+            HabitLog.habit_id == rem.habit_id,
+            HabitLog.user_id == rem.user_id,
+            HabitLog.log_date == day,
+        ))).scalar_one_or_none()
+        rem.is_active = False
+        await db.commit()
+        user_id, habit_id = rem.user_id, rem.habit_id
+
+    if not habit or logged is not None:
+        return
+    try:
+        await bot.send_message(
+            user_id,
+            f"🌙 <b>Last check-in for {day:%d %b}</b>\n"
+            f"{escape(habit.name)}\nIt's 23:55 — how did it go?",
+            parse_mode="HTML",
+            reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=False),
+        )
+    except Exception as exc:
+        log.warning("23:55 follow-up failed for %s: %s", user_id, exc)
+
+
 async def schedule_habit_reminder(rem_id: int, user_id: int, habit_id: int, t: time) -> None:
     tz_name = await _user_tz_name(user_id)
     tz = _safe_zone(tz_name)
-
     scheduler.add_job(
         fire_habit_reminder,
         trigger=CronTrigger(hour=t.hour, minute=t.minute, timezone=tz),
@@ -103,53 +271,65 @@ def schedule_task_reminder(rem_id: int, user_id: int, task_id: int, fire_at: dat
     log.info("scheduled task_rem_%s at %s", rem_id, fire_at)
 
 
-# ----------------------------------------------------------------
-# Bulk operations
-# ----------------------------------------------------------------
 async def restore_schedules() -> None:
     async with AsyncSessionLocal() as db:
-        rems = (await db.execute(
-            select(Reminder).where(Reminder.is_active == True)
-        )).scalars().all()
+        rems = (await db.execute(select(Reminder).where(
+            Reminder.is_active.is_(True)
+        ))).scalars().all()
 
     for rem in rems:
-        if rem.habit_id and rem.time_of_day:
-            await schedule_habit_reminder(
-                rem.id, rem.user_id, rem.habit_id, rem.time_of_day
-            )
+        day = _later_day(rem.message)
+        if rem.habit_id and day is not None and rem.fire_at:
+            run_at = rem.fire_at
+            if run_at <= utcnow():
+                # Restart during 23:55-23:59: deliver the pending follow-up late.
+                tz = _safe_zone(await _user_tz_name(rem.user_id))
+                if datetime.now(tz).date() != day:
+                    # A follow-up from yesterday should not stay active forever.
+                    await cancel_later_habit_reminder(rem.user_id, rem.habit_id, day)
+                    continue
+                run_at = utcnow() + timedelta(seconds=2)
+            _schedule_later_job(rem.id, rem.habit_id, day, run_at)
+        elif rem.habit_id and rem.time_of_day:
+            await schedule_habit_reminder(rem.id, rem.user_id, rem.habit_id, rem.time_of_day)
         elif rem.task_id and rem.fire_at and rem.fire_at > utcnow():
-            schedule_task_reminder(
-                rem.id, rem.user_id, rem.task_id, rem.fire_at
-            )
+            schedule_task_reminder(rem.id, rem.user_id, rem.task_id, rem.fire_at)
 
 
 async def reschedule_user_reminders(user_id: int) -> None:
-    """Remove and re-add every active reminder for this user.
-    Called after the user's timezone changes.
-    """
+    """Rebuild regular reminders and rebase today's 23:55 job after timezone edit."""
+    tz = _safe_zone(await _user_tz_name(user_id))
     async with AsyncSessionLocal() as db:
-        rems = (await db.execute(
-            select(Reminder).where(
-                Reminder.user_id == user_id,
-                Reminder.is_active == True,
-            )
-        )).scalars().all()
+        rems = (await db.execute(select(Reminder).where(
+            Reminder.user_id == user_id,
+            Reminder.is_active.is_(True),
+        ))).scalars().all()
+
+        deferred_jobs = []
+        for rem in rems:
+            day = _later_day(rem.message)
+            if rem.habit_id and day is not None and rem.fire_at:
+                target = _later_run_at(day, tz)
+                if day == datetime.now(tz).date() and target > utcnow():
+                    rem.fire_at = target
+                    deferred_jobs.append((rem.id, rem.habit_id, day, target))
+                else:
+                    rem.is_active = False
+        await db.commit()
 
     for rem in rems:
-        try:
-            scheduler.remove_job(f"habit_rem_{rem.id}")
-        except Exception:
-            pass
-        try:
-            scheduler.remove_job(f"task_rem_{rem.id}")
-        except Exception:
-            pass
-
+        day = _later_day(rem.message)
+        job_id = _later_job_id(rem.habit_id, day) if rem.habit_id and day else (
+            f"habit_rem_{rem.id}" if rem.habit_id else f"task_rem_{rem.id}"
+        )
+        if scheduler.get_job(job_id):
+            scheduler.remove_job(job_id)
+        if day is not None:
+            continue
         if rem.habit_id and rem.time_of_day:
-            await schedule_habit_reminder(
-                rem.id, rem.user_id, rem.habit_id, rem.time_of_day
-            )
-        elif rem.task_id and rem.fire_at:
-            schedule_task_reminder(
-                rem.id, rem.user_id, rem.task_id, rem.fire_at
-            )
+            await schedule_habit_reminder(rem.id, rem.user_id, rem.habit_id, rem.time_of_day)
+        elif rem.task_id and rem.fire_at and rem.fire_at > utcnow():
+            schedule_task_reminder(rem.id, rem.user_id, rem.task_id, rem.fire_at)
+
+    for rem_id, habit_id, day, run_at in deferred_jobs:
+        _schedule_later_job(rem_id, habit_id, day, run_at)

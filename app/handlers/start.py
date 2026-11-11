@@ -4,7 +4,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from aiogram.fsm.context import FSMContext
 
 from app.core.users import get_or_create_user
-from app.ui.keyboards import main_menu_kb, welcome_kb
+from app.ui.keyboards import main_menu_kb, welcome_kb, home_nav_kb
 from app.handlers._views import build_today_view, build_habits_view, build_tasks_view
 
 router = Router(name="start")
@@ -37,8 +37,15 @@ WELCOME_TEXT = (
 async def cmd_start(message: Message):
     user, created = await get_or_create_user(message.from_user)
 
+    # Install the persistent Home button for new and returning users.
+    # Telegram doesn't allow inline and reply keyboards on the same message.
+    await message.answer(
+        "🏠 Use the Home button below to open your menu anytime.",
+        reply_markup=home_nav_kb(),
+    )
+
     if created:
-        # First time — show welcome, don't show the menu yet
+        # First time — show welcome, don't show the menu yet.
         await message.answer(
             WELCOME_TEXT,
             parse_mode="HTML",
@@ -46,7 +53,7 @@ async def cmd_start(message: Message):
         )
         return
 
-    # Returning user — straight to menu
+    # Returning user — straight to the main menu.
     await message.answer(
         f"Welcome back, {message.from_user.first_name} 👋",
         reply_markup=main_menu_kb(),

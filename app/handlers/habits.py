@@ -1,4 +1,6 @@
-from datetime import datetime
+from datetime import date, datetime, time
+from html import escape
+import re
 
 from aiogram import Router, F
 from aiogram.types import (
@@ -12,13 +14,19 @@ from models import (
     Habit, HabitLog, Category, Reminder,
     HabitKind, HabitFrequency, TrackingMode, LogStatus,
 )
-from states import HabitCreateStates
+from states import HabitCreateStates, HabitReminderEditStates
 from app.core.time import get_user_tz, utcnow
 from app.ui.keyboards import (
     main_menu_kb, cancel_kb, habit_kind_kb,
     habit_frequency_kb, category_picker_kb,
 )
-from app.services.scheduler import schedule_habit_reminder
+from app.services.scheduler import (
+    schedule_habit_reminder,
+    habit_checkin_keyboard,
+    defer_habit_until_2355,
+    cancel_later_habit_reminder,
+)
+from app.bot import scheduler
 from app.handlers._views import build_today_view, build_habits_view
 
 router = Router(name="habits")
@@ -51,6 +59,14 @@ async def habit_open(cb: CallbackQuery):
         h = (await db.execute(
             select(Habit).where(Habit.id == hid, Habit.user_id == cb.from_user.id)
         )).scalar_one_or_none()
+        rem = (await db.execute(
+            select(Reminder).where(
+                Reminder.habit_id == hid,
+                Reminder.user_id == cb.from_user.id,
+                Reminder.is_active.is_(True),
+                Reminder.time_of_day.is_not(None),
+            ).order_by(Reminder.id).limit(1)
+        )).scalar_one_or_none()
     if not h:
         await cb.answer("Not found.", show_alert=True)
         return
@@ -58,8 +74,17 @@ async def habit_open(cb: CallbackQuery):
     kind = "DO" if h.kind == HabitKind.DO else "DON'T"
     freq = ("daily" if h.frequency == HabitFrequency.DAILY
             else f"{h.target_per_period}× per week")
-    text = f"<b>{h.name}</b>\nKind: {kind}\nFrequency: {freq}"
+    reminder_label = rem.time_of_day.strftime("%H:%M") if rem else "Not set"
+    tz = await get_user_tz(cb.from_user.id)
+    text = (
+        f"<b>{escape(h.name)}</b>\n"
+        f"Kind: {kind}\n"
+        f"Frequency: {freq}\n"
+        f"🔔 Reminder: {reminder_label} ({tz.key})"
+    )
+    edit_label = "✏️ Edit reminder time" if rem else "🔔 Set reminder time"
     kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=edit_label, callback_data=f"habit:edit_time:{h.id}")],
         [InlineKeyboardButton(text="🗑 Delete", callback_data=f"habit:delete:{h.id}")],
         [InlineKeyboardButton(text="⬅️ Back",   callback_data="menu:habits")],
     ])
@@ -78,6 +103,127 @@ async def habit_delete(cb: CallbackQuery):
     await cb.answer("Deleted.")
     text, kb = await build_habits_view(cb.from_user.id)
     await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+
+
+# ============================================================
+# Edit existing habit reminder time
+# ============================================================
+def _parse_hhmm(raw: str | None) -> time | None:
+    """Accept exactly a 24-hour HH:MM time, or return None."""
+    if not raw or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", raw.strip()):
+        return None
+    return datetime.strptime(raw.strip(), "%H:%M").time()
+
+
+async def _set_habit_reminder_time(user_id: int, habit_id: int, new_time: time) -> bool:
+    """Persist one active reminder per habit and immediately update its job.
+
+    Returns False if the habit doesn't belong to the requesting Telegram user.
+    """
+    async with AsyncSessionLocal() as db:
+        habit = (await db.execute(
+            select(Habit).where(Habit.id == habit_id, Habit.user_id == user_id)
+        )).scalar_one_or_none()
+        if habit is None:
+            return False
+
+        existing = (await db.execute(
+            select(Reminder)
+            .where(Reminder.habit_id == habit_id, Reminder.user_id == user_id)
+            .where(Reminder.time_of_day.is_not(None))  # Don't reuse a 23:55 follow-up row.
+            .order_by(Reminder.is_active.desc(), Reminder.id.asc())
+        )).scalars().all()
+
+        if existing:
+            rem = existing[0]
+            rem.time_of_day = new_time
+            rem.days_of_week = "0,1,2,3,4,5,6"
+            rem.is_active = True
+        else:
+            rem = Reminder(
+                user_id=user_id,
+                habit_id=habit_id,
+                time_of_day=new_time,
+                days_of_week="0,1,2,3,4,5,6",
+                is_active=True,
+            )
+            db.add(rem)
+            await db.flush()
+
+        # Defensive cleanup if this habit had duplicate reminder rows.
+        duplicate_ids = []
+        for duplicate in existing[1:]:
+            duplicate.is_active = False
+            duplicate_ids.append(duplicate.id)
+
+        rem_id = rem.id
+        await db.commit()
+
+    # Scheduler IDs are stable, so replace_existing=True moves the old job.
+    for duplicate_id in duplicate_ids:
+        job_id = f"habit_rem_{duplicate_id}"
+        if scheduler.get_job(job_id):
+            scheduler.remove_job(job_id)
+    await schedule_habit_reminder(rem_id, user_id, habit_id, new_time)
+    return True
+
+
+@router.callback_query(F.data.startswith("habit:edit_time:"))
+async def habit_edit_reminder_time(cb: CallbackQuery, state: FSMContext):
+    habit_id = int(cb.data.rsplit(":", 1)[1])
+    async with AsyncSessionLocal() as db:
+        habit = (await db.execute(
+            select(Habit).where(Habit.id == habit_id, Habit.user_id == cb.from_user.id)
+        )).scalar_one_or_none()
+    if habit is None:
+        await cb.answer("Habit not found.", show_alert=True)
+        return
+
+    await state.clear()
+    await state.update_data(reminder_edit_habit_id=habit_id)
+    await state.set_state(HabitReminderEditStates.time)
+    tz = await get_user_tz(cb.from_user.id)
+    await cb.message.answer(
+        f"✏️ New reminder time for <b>{escape(habit.name)}</b>?\n\n"
+        f"Send a time in <b>24-hour HH:MM</b> format (e.g. <code>21:30</code>).\n"
+        f"Timezone: <code>{tz.key}</code>",
+        parse_mode="HTML",
+        reply_markup=cancel_kb(),
+    )
+    await cb.answer()
+
+
+@router.message(HabitReminderEditStates.time)
+async def habit_edit_reminder_time_save(msg: Message, state: FSMContext):
+    new_time = _parse_hhmm(msg.text)
+    if new_time is None:
+        await msg.answer("Invalid time. Please send HH:MM (e.g. 21:30), or tap Cancel.")
+        return
+
+    habit_id = (await state.get_data()).get("reminder_edit_habit_id")
+    if habit_id is None:
+        await state.clear()
+        await msg.answer("Editing session expired. Open the habit and try again.")
+        return
+
+    if not await _set_habit_reminder_time(msg.from_user.id, habit_id, new_time):
+        await state.clear()
+        await msg.answer("Habit not found. It may have been deleted.")
+        return
+
+    await state.clear()
+    tz = await get_user_tz(msg.from_user.id)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ Back to habit", callback_data=f"habit:open:{habit_id}")],
+        [InlineKeyboardButton(text="🏠 Main menu", callback_data="menu:root")],
+    ])
+    await msg.answer(
+        f"✅ Reminder time saved: <b>{new_time.strftime('%H:%M')}</b> "
+        f"(<code>{tz.key}</code>).\n"
+        "Your next notification will use this time.",
+        parse_mode="HTML",
+        reply_markup=kb,
+    )
 
 
 # ============================================================
@@ -207,10 +353,9 @@ async def _save(cb: CallbackQuery, state: FSMContext):
 
 @router.message(HabitCreateStates.reminder_time)
 async def habit_reminder_time(msg: Message, state: FSMContext):
-    try:
-        t = datetime.strptime(msg.text.strip(), "%H:%M").time()
-    except ValueError:
-        await msg.answer("Invalid. Send HH:MM or /cancel.")
+    t = _parse_hhmm(msg.text)
+    if t is None:
+        await msg.answer("Invalid. Send HH:MM (e.g. 21:30), or tap Cancel.")
         return
 
     data = await state.get_data()
@@ -220,20 +365,10 @@ async def habit_reminder_time(msg: Message, state: FSMContext):
         await msg.answer("Lost state. Try /menu.")
         return
 
-    async with AsyncSessionLocal() as db:
-        rem = Reminder(
-            user_id=msg.from_user.id,
-            habit_id=hid,
-            time_of_day=t,
-            days_of_week="0,1,2,3,4,5,6",
-            is_active=True,
-        )
-        db.add(rem)
-        await db.commit()
-        await db.refresh(rem)
-        rid = rem.id
-
-    await schedule_habit_reminder(rid, msg.from_user.id, hid, t)
+    if not await _set_habit_reminder_time(msg.from_user.id, hid, t):
+        await state.clear()
+        await msg.answer("Habit not found. Please try creating it again.")
+        return
     await state.clear()
     await msg.answer(
         f"🔔 Reminder set for <b>{t.strftime('%H:%M')}</b>.",
@@ -243,33 +378,113 @@ async def habit_reminder_time(msg: Message, state: FSMContext):
 
 
 # ============================================================
-# Logging
+# Check-ins from Today and from inline notification buttons.
 # ============================================================
-@router.callback_query(F.data.startswith("log:"))
-async def log_habit(cb: CallbackQuery):
-    _, hid_str, status_str = cb.data.split(":")
-    hid, status = int(hid_str), LogStatus(status_str)
-    tz = await get_user_tz(cb.from_user.id)
-    today = datetime.now(tz).date()
-
+async def _save_checkin(user_id: int, habit_id: int, day: date, status: LogStatus) -> bool:
+    """Validate habit ownership, upsert this day's log, and cancel any follow-up."""
     async with AsyncSessionLocal() as db:
-        log = (await db.execute(
-            select(HabitLog).where(
-                HabitLog.habit_id == hid,
-                HabitLog.log_date == today,
-            )
-        )).scalar_one_or_none()
+        habit = (await db.execute(select(Habit).where(
+            Habit.id == habit_id,
+            Habit.user_id == user_id,
+            Habit.is_active.is_(True),
+        ))).scalar_one_or_none()
+        if habit is None:
+            return False
+
+        log = (await db.execute(select(HabitLog).where(
+            HabitLog.habit_id == habit_id,
+            HabitLog.user_id == user_id,
+            HabitLog.log_date == day,
+        ))).scalar_one_or_none()
         if log is None:
             db.add(HabitLog(
-                habit_id=hid,
-                user_id=cb.from_user.id,
-                log_date=today,
-                status=status,
+                habit_id=habit_id, user_id=user_id, log_date=day, status=status,
             ))
         else:
             log.status = status
             log.logged_at = utcnow()
         await db.commit()
+
+    await cancel_later_habit_reminder(user_id, habit_id, day)
+    return True
+
+
+@router.callback_query(F.data.startswith("habit_ping:"))
+async def habit_ping_action(cb: CallbackQuery):
+    """Respond to Done/Missed/Later on a specific day's reminder."""
+    try:
+        prefix, habit_str, day_str, action = cb.data.split(":")
+        if prefix != "habit_ping" or action not in ("done", "missed", "later"):
+            raise ValueError
+        habit_id = int(habit_str)
+        day = datetime.strptime(day_str, "%Y%m%d").date()
+    except (ValueError, AttributeError):
+        await cb.answer("Invalid or expired button.", show_alert=True)
+        return
+
+    user_id = cb.from_user.id
+    async with AsyncSessionLocal() as db:
+        habit = (await db.execute(select(Habit).where(
+            Habit.id == habit_id,
+            Habit.user_id == user_id,
+            Habit.is_active.is_(True),
+        ))).scalar_one_or_none()
+    if habit is None:
+        await cb.answer("This habit was deleted or is unavailable.", show_alert=True)
+        return
+
+    if action == "later":
+        outcome = await defer_habit_until_2355(user_id, habit_id, day)
+        if outcome == "expired":
+            await cb.answer("23:55 has passed for this day. Please check in now.", show_alert=True)
+            return
+        if outcome == "logged":
+            await cb.answer("Already checked in for this day.", show_alert=True)
+            return
+        if outcome == "missing":
+            await cb.answer("Habit not found.", show_alert=True)
+            return
+        tz = await get_user_tz(user_id)
+        await cb.message.edit_text(
+            f"🕒 <b>{escape(habit.name)}</b>\n"
+            f"I'll remind you again at <b>23:55</b> ({escape(tz.key)}).\n"
+            "You can still mark it done or missed now.",
+            parse_mode="HTML",
+            reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=False),
+        )
+        await cb.answer("Reminder scheduled for 23:55.")
+        return
+
+    status = LogStatus.DONE if action == "done" else LogStatus.MISSED
+    if not await _save_checkin(user_id, habit_id, day, status):
+        await cb.answer("Habit not found.", show_alert=True)
+        return
+    label = ("🟢 Clean" if status == LogStatus.DONE else "🔴 Failed") if (
+        habit.kind == HabitKind.DONT
+    ) else ("✅ Done" if status == LogStatus.DONE else "❌ Missed")
+    await cb.message.edit_text(
+        f"<b>{escape(habit.name)}</b>\n{label} recorded for {day:%d %b %Y}.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🏠 Home", callback_data="menu:root")],
+        ]),
+    )
+    await cb.answer("Saved!")
+
+
+@router.callback_query(F.data.startswith("log:"))
+async def log_habit(cb: CallbackQuery):
+    try:
+        _, hid_str, status_str = cb.data.split(":")
+        hid, status = int(hid_str), LogStatus(status_str)
+    except (ValueError, AttributeError):
+        await cb.answer("Invalid check-in.", show_alert=True)
+        return
+    tz = await get_user_tz(cb.from_user.id)
+    today = datetime.now(tz).date()
+    if not await _save_checkin(cb.from_user.id, hid, today, status):
+        await cb.answer("Habit not found.", show_alert=True)
+        return
 
     await cb.answer("Logged.")
     text, kb = await build_today_view(cb.from_user.id)
