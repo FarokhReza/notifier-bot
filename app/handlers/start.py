@@ -20,6 +20,7 @@ WELCOME_TEXT = (
     "• ✅ Track habits you want to build (\"read 10 pages\", \"gym 3×/week\")\n"
     "• 🚫 Track vices you want to avoid (\"no porn\", \"no smoking\")\n"
     "• 🗂 Manage one-off tasks with deadlines\n"
+    "• 💬 Repeat quotes or personal reminders without tracking\n"
     "• 🔔 Ping you at the times you choose — in your timezone\n"
     "• 📊 Show your streaks and weekly progress\n\n"
 

@@ -43,7 +43,7 @@ async def timezone_menu(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     await cb.message.edit_text(
         "Pick your timezone.\n\n"
-        "<i>Reminders will fire at the local time you set for each habit.</i>",
+        "<i>Reminders will fire at the local times you choose.</i>",
         parse_mode="HTML",
         reply_markup=timezone_picker_kb(),
     )

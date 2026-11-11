@@ -26,3 +26,8 @@ class CategoryCreateStates(StatesGroup):
 
 class SettingsStates(StatesGroup):
     waiting_for_timezone = State()
+
+class ReminderStates(StatesGroup):
+    text = State()
+    frequency = State()
+    time = State()

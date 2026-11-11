@@ -27,6 +27,7 @@ def home_nav_kb() -> ReplyKeyboardMarkup:
 
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔔 Reminders", callback_data="menu:reminders")],
         [
             InlineKeyboardButton(text="✅ Today",      callback_data="menu:today"),
             InlineKeyboardButton(text="📋 Habits",     callback_data="menu:habits"),

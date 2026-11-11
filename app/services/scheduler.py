@@ -260,6 +260,36 @@ async def schedule_habit_reminder(rem_id: int, user_id: int, habit_id: int, t: t
     log.info("scheduled habit_rem_%s at %s (%s)", rem_id, t, tz_name)
 
 
+async def fire_standalone_reminder(reminder_id: int) -> None:
+    """Send saved text without check-ins or habit/task tracking."""
+    async with AsyncSessionLocal() as db:
+        rem = (await db.execute(select(Reminder).where(
+            Reminder.id == reminder_id, Reminder.is_active.is_(True),
+            Reminder.habit_id.is_(None), Reminder.task_id.is_(None),
+        ))).scalar_one_or_none()
+    if rem is None or not rem.message:
+        return
+    try:
+        await bot.send_message(
+            rem.user_id, f"🔔 {rem.message}", parse_mode=None,
+            reply_markup=home_nav_kb(),
+        )
+    except Exception as exc:
+        log.warning("standalone reminder %s failed: %s", reminder_id, exc)
+
+
+async def schedule_standalone_reminder(rem: Reminder) -> None:
+    tz = _safe_zone(await _user_tz_name(rem.user_id))
+    scheduler.add_job(
+        fire_standalone_reminder,
+        trigger=CronTrigger(
+            day_of_week=rem.days_of_week,
+            hour=rem.time_of_day.hour, minute=rem.time_of_day.minute, timezone=tz,
+        ),
+        args=[rem.id], id=f"standalone_rem_{rem.id}", replace_existing=True,
+    )
+
+
 def schedule_task_reminder(rem_id: int, user_id: int, task_id: int, fire_at: datetime) -> None:
     scheduler.add_job(
         fire_task_reminder,
@@ -294,6 +324,8 @@ async def restore_schedules() -> None:
             await schedule_habit_reminder(rem.id, rem.user_id, rem.habit_id, rem.time_of_day)
         elif rem.task_id and rem.fire_at and rem.fire_at > utcnow():
             schedule_task_reminder(rem.id, rem.user_id, rem.task_id, rem.fire_at)
+        elif rem.habit_id is None and rem.task_id is None and rem.time_of_day and rem.days_of_week:
+            await schedule_standalone_reminder(rem)
 
 
 async def reschedule_user_reminders(user_id: int) -> None:
@@ -320,16 +352,20 @@ async def reschedule_user_reminders(user_id: int) -> None:
     for rem in rems:
         day = _later_day(rem.message)
         job_id = _later_job_id(rem.habit_id, day) if rem.habit_id and day else (
-            f"habit_rem_{rem.id}" if rem.habit_id else f"task_rem_{rem.id}"
+            f"habit_rem_{rem.id}" if rem.habit_id else (
+                f"task_rem_{rem.id}" if rem.task_id else f"standalone_rem_{rem.id}"
+            )
         )
         if scheduler.get_job(job_id):
             scheduler.remove_job(job_id)
-        if day is not None:
+        if rem.habit_id and day is not None:
             continue
         if rem.habit_id and rem.time_of_day:
             await schedule_habit_reminder(rem.id, rem.user_id, rem.habit_id, rem.time_of_day)
         elif rem.task_id and rem.fire_at and rem.fire_at > utcnow():
             schedule_task_reminder(rem.id, rem.user_id, rem.task_id, rem.fire_at)
+        elif rem.habit_id is None and rem.task_id is None and rem.time_of_day and rem.days_of_week:
+            await schedule_standalone_reminder(rem)
 
     for rem_id, habit_id, day, run_at in deferred_jobs:
         _schedule_later_job(rem_id, habit_id, day, run_at)
