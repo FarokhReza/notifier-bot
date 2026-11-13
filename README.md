@@ -9,6 +9,16 @@ as `09:00`. Set your timezone under Settings. Open a saved reminder to edit
 its text and schedule or delete it. Schedules survive restarts and follow
 timezone changes. This uses the existing reminders table; no migration is needed.
 
+You can also forward a text message directly to the bot in private chat, then
+choose its frequency and time. Forwarded media captions are saved as text;
+attachments and original sender attribution are not retained. Messages must
+contain 1–3000 characters. Finish or cancel an existing setup before forwarding
+another message. Nothing is saved until you choose a time.
+
+Plain text and captioned messages sent in private chat also start this flow
+when no setup is active. This covers Saved Messages and copies that arrive
+without forwarding metadata. Commands and Home keep their normal behavior.
+
 ## Setup
 
 1. Clone the repo

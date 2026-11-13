@@ -4,7 +4,7 @@ from datetime import time
 from html import escape
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import select
@@ -19,6 +19,8 @@ from models import Reminder
 from states import ReminderStates
 
 router = Router(name="reminders")
+forward_router = Router(name="forward_reminders")
+capture_router = Router(name="reminder_capture")
 FREQUENCIES = {
     "daily": ("Every day", "0,1,2,3,4,5,6"),
     "weekdays": ("Weekdays (Mon–Fri)", "0,1,2,3,4"),
@@ -42,6 +44,7 @@ async def build_reminders_view(user_id: int):
     tz = await get_user_tz(user_id)
     text = f"🔔 Your reminders\nTimes are in {tz.key}.\n\n"
     text += "Choose a reminder to view or edit." if reminders else "No reminders yet. Save a quote or anything you want to remember."
+    text += "\nTip: send or forward a text message here to turn it into a reminder."
     rows = [[InlineKeyboardButton(text="➕ New reminder", callback_data="reminder:new")]]
     rows += [[InlineKeyboardButton(
         text=f"{rem.time_of_day:%H:%M} · {(rem.message or '')[:40]}",
@@ -72,13 +75,13 @@ async def reminder_new(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     await get_or_create_user(cb.from_user)
     await state.set_state(ReminderStates.text)
-    await cb.message.answer("What would you like me to remind you of? Send a quote or message (up to 3000 characters).", reply_markup=cancel_kb())
+    await cb.message.answer("What would you like me to remind you of? Send or forward a quote or message (up to 3000 characters).", reply_markup=cancel_kb())
     await cb.answer()
 
 
 @router.message(ReminderStates.text)
 async def reminder_text(msg: Message, state: FSMContext):
-    text = (msg.text or "").strip()
+    text = (msg.text or msg.caption or "").strip()
     if not text or len(text) > 3000:
         await msg.answer("Please send text between 1 and 3000 characters.", reply_markup=cancel_kb())
         return
@@ -88,6 +91,47 @@ async def reminder_text(msg: Message, state: FSMContext):
             for key, (label, _) in FREQUENCIES.items()]
     rows.append([InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")])
     await msg.answer("How often?", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@forward_router.message(F.chat.type == "private", F.forward_origin)
+async def forward_to_reminder(msg: Message, state: FSMContext):
+    """Capture forwards before command and form handlers can consume them."""
+    current = await state.get_state()
+    if current not in (None, ReminderStates.text.state):
+        await msg.answer(
+            "Please finish your current setup first, or tap Home to cancel it, "
+            "then forward this message again."
+        )
+        return
+    text = (msg.text or msg.caption or "").strip()
+    if not text:
+        await msg.answer(
+            "I can save forwarded text or a media caption as a reminder. "
+            "This message has no text; please send a written reminder instead."
+        )
+        return
+    if len(text) > 3000:
+        await msg.answer("This message is too long. Please send a shorter version (up to 3000 characters).")
+        return
+    await get_or_create_user(msg.from_user)
+    if current is None:
+        await state.clear()
+    if msg.caption and not msg.text:
+        await msg.answer("I'll use the caption as your reminder. The attached media won't be included.")
+    await reminder_text(msg, state)
+
+
+@capture_router.message(
+    StateFilter(None), F.chat.type == "private", F.text | F.caption,
+    ~F.text.startswith("/"), F.text != "🏠 Home",
+)
+async def capture_unmarked_message(msg: Message, state: FSMContext):
+    """Accept Saved Messages/copies that arrive without forwarding metadata.
+
+    Run after commands and form handlers; ordinary private messages are also
+    a shortcut to creating a reminder when no setup is in progress.
+    """
+    await forward_to_reminder(msg, state)
 
 
 @router.callback_query(ReminderStates.frequency, F.data.startswith("reminder_freq:"))
