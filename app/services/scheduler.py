@@ -112,22 +112,28 @@ async def fire_habit_reminder(user_id: int, habit_id: int) -> None:
         log.warning("habit reminder failed for %s: %s", user_id, exc)
 
 
-async def fire_task_reminder(user_id: int, task_id: int) -> None:
+async def fire_task_reminder(reminder_id: int) -> None:
     async with AsyncSessionLocal() as db:
+        rem = (await db.execute(select(Reminder).where(
+            Reminder.id == reminder_id, Reminder.is_active.is_(True),
+            Reminder.task_id.is_not(None),
+        ))).scalar_one_or_none()
+        if rem is None:
+            return
         task = (await db.execute(select(Task).where(
-            Task.id == task_id, Task.user_id == user_id
+            Task.id == rem.task_id, Task.user_id == rem.user_id
         ))).scalar_one_or_none()
     if not task or task.status != TaskStatus.OPEN:
         return
     try:
         await bot.send_message(
-            user_id,
-            f"⏳ <b>Task due soon:</b> {escape(task.title)}",
+            rem.user_id,
+            f"⏳ <b>Task reminder:</b> {escape(task.title)}",
             parse_mode="HTML",
             reply_markup=home_nav_kb(),
         )
     except Exception as exc:
-        log.warning("task reminder failed for %s: %s", user_id, exc)
+        log.warning("task reminder failed for %s: %s", rem.user_id, exc)
 
 
 def _schedule_later_job(reminder_id: int, habit_id: int, day: date, run_at: datetime) -> None:
@@ -294,7 +300,7 @@ def schedule_task_reminder(rem_id: int, user_id: int, task_id: int, fire_at: dat
     scheduler.add_job(
         fire_task_reminder,
         trigger=DateTrigger(run_date=fire_at),
-        args=[user_id, task_id],
+        args=[rem_id],
         id=f"task_rem_{rem_id}",
         replace_existing=True,
     )

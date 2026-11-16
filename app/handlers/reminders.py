@@ -1,5 +1,6 @@
 """Standalone recurring messages: no completion status or habit logs."""
 import re
+from types import SimpleNamespace
 from datetime import time
 from html import escape
 
@@ -13,7 +14,10 @@ from app.bot import scheduler
 from app.core.time import get_user_tz
 from app.core.users import get_or_create_user
 from app.services.scheduler import schedule_standalone_reminder
-from app.ui.keyboards import cancel_kb, category_picker_kb, habit_kind_kb
+from app.ui.keyboards import cancel_kb, category_picker_kb, habit_kind_kb, home_nav_kb
+from app.ui.time_choices import time_choices_kb
+from app.ui.miniapp_keyboard import picker_keyboard
+from app.config import WEBAPP_URL
 from database import AsyncSessionLocal
 from models import Reminder
 from states import ForwardCaptureStates, HabitCreateStates, ReminderStates, TaskCreateStates
@@ -31,7 +35,7 @@ FREQUENCIES = {
 def standalone_query(user_id: int):
     return select(Reminder).where(
         Reminder.user_id == user_id, Reminder.habit_id.is_(None),
-        Reminder.task_id.is_(None), Reminder.is_active.is_(True),
+        Reminder.task_id.is_(None),
         Reminder.time_of_day.is_not(None), Reminder.days_of_week.is_not(None),
     )
 
@@ -47,7 +51,7 @@ async def build_reminders_view(user_id: int):
     text += "\nTip: send or forward a text message here to turn it into a reminder."
     rows = [[InlineKeyboardButton(text="➕ New reminder", callback_data="reminder:new")]]
     rows += [[InlineKeyboardButton(
-        text=f"{rem.time_of_day:%H:%M} · {(rem.message or '')[:40]}",
+        text=f"{'🔔' if rem.is_active else '⏸'} {rem.time_of_day:%H:%M} · {(rem.message or '')[:40]}",
         callback_data=f"reminder:open:{rem.id}",
     )] for rem in reminders]
     rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="menu:root")])
@@ -199,8 +203,52 @@ async def reminder_frequency(cb: CallbackQuery, state: FSMContext):
     await state.update_data(days_of_week=FREQUENCIES[key][1])
     await state.set_state(ReminderStates.time)
     tz = await get_user_tz(cb.from_user.id)
-    await cb.message.edit_text(f"At what time? Send HH:MM in 24-hour format (for example 09:00).\nTimezone: {tz.key}", reply_markup=cancel_kb())
+    picker = picker_keyboard(tz.key, mode="time") if cb.message.chat.type == "private" else None
+    if picker:
+        await cb.message.edit_text(f"Choose a time in {tz.key}, or type HH:MM here.", reply_markup=cancel_kb())
+        await cb.message.answer("Tap to open the time picker:", reply_markup=picker)
+    else:
+        await cb.message.edit_text(
+            f"Choose a time in {tz.key}, or enter HH:MM:",
+            reply_markup=time_choices_kb("reminder_time"),
+        )
     await cb.answer()
+
+
+@router.callback_query(ReminderStates.time, F.data.startswith("reminder_time:"))
+async def reminder_time_choice(cb: CallbackQuery, state: FSMContext):
+    choice = cb.data.split("reminder_time:", 1)[1]
+    if choice == "manual":
+        await cb.message.edit_text("Send a time in HH:MM format (for example 09:00).", reply_markup=cancel_kb())
+        await cb.answer()
+        return
+    if choice == "back":
+        await cb.message.edit_text("Choose a time or enter HH:MM:", reply_markup=time_choices_kb("reminder_time"))
+        await cb.answer()
+        return
+    if choice == "confirm":
+        choice = (await state.get_data()).get("selected_time")
+        if not choice:
+            await cb.answer("Choose a time first.", show_alert=True)
+            return
+        source = SimpleNamespace(text=choice, from_user=cb.from_user, answer=cb.message.answer)
+        await reminder_time(source, state)
+        await cb.answer()
+        return
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", choice):
+        await cb.answer("Choose a listed time.", show_alert=True)
+        return
+    await state.update_data(selected_time=choice)
+    tz = await get_user_tz(cb.from_user.id)
+    await cb.message.edit_text(
+        f"Confirm reminder at {choice} ({tz.key})?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Save", callback_data="reminder_time:confirm")],
+            [InlineKeyboardButton(text="⬅️ Choose another time", callback_data="reminder_time:back")],
+        ]),
+    )
+    await cb.answer()
+    return
 
 
 @router.message(ReminderStates.time)
@@ -227,10 +275,13 @@ async def reminder_time(msg: Message, state: FSMContext):
         rem.days_of_week = data["days_of_week"]
         rem.time_of_day = time(hour, minute)
         await db.commit()
-    await schedule_standalone_reminder(rem)
+    if rem.is_active:
+        await schedule_standalone_reminder(rem)
     await state.clear()
     text, kb = await build_reminders_view(msg.from_user.id)
     await msg.answer(f"✅ Reminder saved for {value}.\n\n{text}", reply_markup=kb)
+    if WEBAPP_URL:
+        await msg.answer("Home button restored.", reply_markup=home_nav_kb())
 
 
 @router.callback_query(F.data.startswith("reminder:open:"))
@@ -245,15 +296,35 @@ async def reminder_open(cb: CallbackQuery):
     label = next((label for label, days in FREQUENCIES.values() if days == rem.days_of_week), rem.days_of_week)
     tz = await get_user_tz(cb.from_user.id)
     rows = [
+        [InlineKeyboardButton(text="⏸ Pause" if rem.is_active else "▶️ Resume", callback_data=f"reminder:toggle:{rem.id}")],
         [InlineKeyboardButton(text="✏️ Edit text and schedule", callback_data=f"reminder:edit:{rem.id}")],
         [InlineKeyboardButton(text="🗑 Delete", callback_data=f"reminder:delete:{rem.id}")],
         [InlineKeyboardButton(text="⬅️ Back", callback_data="menu:reminders")],
     ]
     await cb.message.edit_text(
-        f"🔔 {escape(rem.message or '')}\n\n{escape(label)} at {rem.time_of_day:%H:%M} ({escape(tz.key)})",
+        f"🔔 {escape(rem.message or '')}\n\n{escape(label)} at {rem.time_of_day:%H:%M} ({escape(tz.key)})\n"
+        f"Status: {'Active' if rem.is_active else 'Paused'}",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
     await cb.answer()
+
+
+@router.callback_query(F.data.startswith("reminder:toggle:"))
+async def reminder_toggle(cb: CallbackQuery):
+    rid = int(cb.data.rsplit(":", 1)[1])
+    async with AsyncSessionLocal() as db:
+        rem = (await db.execute(standalone_query(cb.from_user.id).where(Reminder.id == rid))).scalar_one_or_none()
+        if rem is None:
+            await cb.answer("Reminder not found.", show_alert=True)
+            return
+        rem.is_active = not rem.is_active
+        await db.commit()
+    job_id = f"standalone_rem_{rid}"
+    if scheduler.get_job(job_id):
+        scheduler.remove_job(job_id)
+    if rem.is_active:
+        await schedule_standalone_reminder(rem)
+    await reminder_open(cb)
 
 
 @router.callback_query(F.data.startswith("reminder:edit:"))

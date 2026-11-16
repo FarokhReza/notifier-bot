@@ -65,3 +65,17 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
             await service.reschedule_user_reminders(42)
         scheduler.remove_job.assert_called_once_with('standalone_rem_12')
         schedule.assert_awaited_once_with(rem)
+
+    async def test_multiple_task_reminders_have_independent_jobs(self):
+        when = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+        with patch.object(service, 'scheduler') as scheduler:
+            service.schedule_task_reminder(10, 42, 7, when)
+            service.schedule_task_reminder(11, 42, 7, when)
+        jobs = scheduler.add_job.call_args_list
+        self.assertEqual([job.kwargs['id'] for job in jobs], ['task_rem_10', 'task_rem_11'])
+        self.assertEqual([job.kwargs['args'] for job in jobs], [[10], [11]])
+
+    async def test_removed_task_reminder_is_not_delivered(self):
+        with patch.object(service, 'AsyncSessionLocal', self.database()), patch.object(service.bot, 'send_message', AsyncMock()) as send:
+            await service.fire_task_reminder(10)
+        send.assert_not_awaited()

@@ -1,10 +1,11 @@
 from datetime import date, datetime, time
 from html import escape
 import re
+from types import SimpleNamespace
 
 from aiogram import Router, F
 from aiogram.types import (
-    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
+    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, CopyTextButton,
 )
 from aiogram.fsm.context import FSMContext
 from sqlalchemy import select, delete, or_
@@ -14,12 +15,15 @@ from models import (
     Habit, HabitLog, Category, Reminder,
     HabitKind, HabitFrequency, TrackingMode, LogStatus,
 )
-from states import HabitCreateStates, HabitReminderEditStates
+from states import HabitCreateStates, HabitReminderEditStates, HabitRenameStates
 from app.core.time import get_user_tz, utcnow
 from app.ui.keyboards import (
-    main_menu_kb, cancel_kb, habit_kind_kb,
+    main_menu_kb, cancel_kb, habit_kind_kb, home_nav_kb,
     habit_frequency_kb, category_picker_kb,
 )
+from app.ui.time_choices import time_choices_kb
+from app.ui.miniapp_keyboard import picker_keyboard
+from app.config import WEBAPP_URL
 from app.services.scheduler import (
     schedule_habit_reminder,
     habit_checkin_keyboard,
@@ -84,12 +88,65 @@ async def habit_open(cb: CallbackQuery):
     )
     edit_label = "✏️ Edit reminder time" if rem else "🔔 Set reminder time"
     kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✏️ Edit title", callback_data=f"habit:rename:{h.id}")],
         [InlineKeyboardButton(text=edit_label, callback_data=f"habit:edit_time:{h.id}")],
         [InlineKeyboardButton(text="🗑 Delete", callback_data=f"habit:delete:{h.id}")],
         [InlineKeyboardButton(text="⬅️ Back",   callback_data="menu:habits")],
     ])
     await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     await cb.answer()
+
+
+@router.callback_query(F.data.startswith("habit:rename:"))
+async def habit_rename_start(cb: CallbackQuery, state: FSMContext):
+    hid = int(cb.data.rsplit(":", 1)[1])
+    async with AsyncSessionLocal() as db:
+        habit = (await db.execute(select(Habit).where(
+            Habit.id == hid, Habit.user_id == cb.from_user.id
+        ))).scalar_one_or_none()
+    if habit is None:
+        await cb.answer("Habit not found.", show_alert=True)
+        return
+    await state.clear()
+    await state.update_data(habit_id=hid)
+    await state.set_state(HabitRenameStates.title)
+    await cb.message.edit_text(
+        f"Current title:\n<code>{escape(habit.name)}</code>\n\n"
+        "Tap Copy title, paste it into the chat box, edit it, then send it "
+        "(1–120 characters).",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="📋 Copy title", copy_text=CopyTextButton(text=habit.name))],
+            [InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")],
+        ]),
+    )
+    await cb.answer()
+
+
+@router.message(HabitRenameStates.title)
+async def habit_rename_save(msg: Message, state: FSMContext):
+    name = (msg.text or "").strip()
+    if not 1 <= len(name) <= 120:
+        await msg.answer("Send a habit title between 1 and 120 characters.", reply_markup=cancel_kb())
+        return
+    hid = (await state.get_data()).get("habit_id")
+    async with AsyncSessionLocal() as db:
+        habit = (await db.execute(select(Habit).where(
+            Habit.id == hid, Habit.user_id == msg.from_user.id
+        ))).scalar_one_or_none()
+        if habit is not None:
+            habit.name = name
+            await db.commit()
+    await state.clear()
+    if habit is None:
+        await msg.answer("Habit not found. It may have been deleted.")
+        return
+    await msg.answer(
+        f"✅ Habit renamed to <b>{escape(name)}</b>.", parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="⬅️ Back to habit", callback_data=f"habit:open:{hid}")],
+        ]),
+    )
 
 
 @router.callback_query(F.data.startswith("habit:delete:"))
@@ -183,12 +240,13 @@ async def habit_edit_reminder_time(cb: CallbackQuery, state: FSMContext):
     await state.update_data(reminder_edit_habit_id=habit_id)
     await state.set_state(HabitReminderEditStates.time)
     tz = await get_user_tz(cb.from_user.id)
+    picker = picker_keyboard(tz.key, mode="time") if cb.message.chat.type == "private" else None
+    instruction = "Tap Open time picker or send HH:MM." if picker else "Choose a time below or send HH:MM."
     await cb.message.answer(
         f"✏️ New reminder time for <b>{escape(habit.name)}</b>?\n\n"
-        f"Send a time in <b>24-hour HH:MM</b> format (e.g. <code>21:30</code>).\n"
-        f"Timezone: <code>{tz.key}</code>",
+        f"{instruction}\nTimezone: <code>{tz.key}</code>",
         parse_mode="HTML",
-        reply_markup=cancel_kb(),
+        reply_markup=picker or time_choices_kb("habit_time"),
     )
     await cb.answer()
 
@@ -224,6 +282,8 @@ async def habit_edit_reminder_time_save(msg: Message, state: FSMContext):
         parse_mode="HTML",
         reply_markup=kb,
     )
+    if WEBAPP_URL:
+        await msg.answer("Home button restored.", reply_markup=home_nav_kb())
 
 
 # ============================================================
@@ -341,8 +401,10 @@ async def _save(cb: CallbackQuery, state: FSMContext):
         parse_mode="HTML",
     )
     await cb.message.answer(
-        "Set a reminder time? Send HH:MM, or /cancel to skip.",
-        reply_markup=cancel_kb(),
+        "Set a reminder time? Open the picker or send HH:MM. Tap Home to skip.",
+        reply_markup=(picker_keyboard((await get_user_tz(cb.from_user.id)).key, mode="time")
+                      if cb.message.chat.type == "private" else None)
+        or time_choices_kb("habit_time"),
     )
 
     # Keep only the pending id; drop the rest of the form data.
@@ -376,6 +438,51 @@ async def habit_reminder_time(msg: Message, state: FSMContext):
         parse_mode="HTML",
         reply_markup=main_menu_kb(),
     )
+    if WEBAPP_URL:
+        await msg.answer("Home button restored.", reply_markup=home_nav_kb())
+
+
+@router.callback_query(F.data.startswith("habit_time:"))
+async def habit_time_choice(cb: CallbackQuery, state: FSMContext):
+    current = await state.get_state()
+    if current not in (HabitCreateStates.reminder_time.state, HabitReminderEditStates.time.state):
+        await cb.answer("This time picker expired.", show_alert=True)
+        return
+    choice = cb.data.split("habit_time:", 1)[1]
+    if choice == "manual":
+        await cb.message.edit_text("Send a 24-hour time, such as 09:00.", reply_markup=cancel_kb())
+        await cb.answer()
+        return
+    if choice == "back":
+        await cb.message.edit_text("Choose a time or enter HH:MM:", reply_markup=time_choices_kb("habit_time"))
+        await cb.answer()
+        return
+    if choice == "confirm":
+        choice = (await state.get_data()).get("selected_time")
+        if not choice:
+            await cb.answer("Choose a time first.", show_alert=True)
+            return
+        source = SimpleNamespace(text=choice, from_user=cb.from_user, answer=cb.message.answer)
+        if current == HabitCreateStates.reminder_time.state:
+            await habit_reminder_time(source, state)
+        else:
+            await habit_edit_reminder_time_save(source, state)
+        await cb.answer()
+        return
+    if _parse_hhmm(choice) is None:
+        await cb.answer("Choose a listed time.", show_alert=True)
+        return
+    await state.update_data(selected_time=choice)
+    tz = await get_user_tz(cb.from_user.id)
+    await cb.message.edit_text(
+        f"Confirm habit reminder at {choice} ({tz.key})?",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Save", callback_data="habit_time:confirm")],
+            [InlineKeyboardButton(text="⬅️ Choose another time", callback_data="habit_time:back")],
+        ]),
+    )
+    await cb.answer()
+    return
 
 
 # ============================================================

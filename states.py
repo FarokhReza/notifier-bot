@@ -35,3 +35,15 @@ class ReminderStates(StatesGroup):
 
 class ForwardCaptureStates(StatesGroup):
     choice = State()
+
+
+class HabitRenameStates(StatesGroup):
+    title = State()
+
+
+class TaskRenameStates(StatesGroup):
+    title = State()
+
+
+class TaskReminderStates(StatesGroup):
+    time = State()

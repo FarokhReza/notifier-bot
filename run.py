@@ -6,6 +6,9 @@ from app.logging_setup import setup_logging
 from app.handlers import register_all_routers
 from app.services.scheduler import restore_schedules
 from database import init_db
+from app.config import WEBAPP_URL
+from app.miniapp import start_webapp_server
+from app.services.backup import schedule_daily_backup
 
 
 async def main() -> None:
@@ -15,13 +18,17 @@ async def main() -> None:
     await init_db()
     register_all_routers(dp)
     await restore_schedules()
+    schedule_daily_backup()
 
+    webapp_runner = await start_webapp_server() if WEBAPP_URL else None
     scheduler.start()
     log.info("Bot starting...")
     try:
         await dp.start_polling(bot)
     finally:
         scheduler.shutdown(wait=False)
+        if webapp_runner:
+            await webapp_runner.cleanup()
 
 
 if __name__ == "__main__":
