@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from html import escape
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
@@ -135,7 +136,8 @@ async def _save_task(source, state: FSMContext, due):
     user_id = source.from_user.id
     async with AsyncSessionLocal() as db:
         task = Task(user_id=user_id, category_id=data.get("category_id"),
-                    title=data["title"], due_at=due, status=TaskStatus.OPEN)
+                    title=data["title"], description=data.get("forwarded_text"),
+                    due_at=due, status=TaskStatus.OPEN)
         db.add(task)
         await db.commit()
         await db.refresh(task)
@@ -151,7 +153,7 @@ async def _save_task(source, state: FSMContext, due):
                 schedule_task_reminder(rem.id, user_id, tid, fire)
 
     await state.clear()
-    text = f"✅ Task <b>{data['title']}</b> saved."
+    text = f"✅ Task <b>{escape(data['title'])}</b> saved."
     if due:
         text += f"\nDue: {due.astimezone(await get_user_tz(user_id)).strftime('%a %d %b %H:%M')}"
 

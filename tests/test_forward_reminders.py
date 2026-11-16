@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from aiogram import Dispatcher
@@ -10,7 +11,7 @@ from aiogram.types import Message, Update
 
 from app.bot import bot
 from app.handlers import register_all_routers, reminders
-from states import ReminderStates, TaskCreateStates
+from states import ForwardCaptureStates, HabitCreateStates, ReminderStates, TaskCreateStates
 
 
 class ForwardReminderTests(unittest.IsolatedAsyncioTestCase):
@@ -28,17 +29,21 @@ class ForwardReminderTests(unittest.IsolatedAsyncioTestCase):
             **fields,
         })
 
-    async def test_text_forward_preserves_content_and_requests_schedule(self):
+    async def test_text_forward_preserves_content_and_asks_type(self):
         with patch.object(reminders, 'get_or_create_user', AsyncMock()), patch.object(Message, 'answer', AsyncMock()) as answer:
             await reminders.forward_to_reminder(self.message(text='Remember <this> & that'), self.state)
-        self.assertEqual(await self.state.get_state(), ReminderStates.frequency.state)
-        self.assertEqual(await self.state.get_data(), {'message': 'Remember <this> & that'})
-        self.assertEqual(answer.call_args.args[0], 'How often?')
+        self.assertEqual(await self.state.get_state(), ForwardCaptureStates.choice.state)
+        self.assertEqual(await self.state.get_data(), {'captured_text': 'Remember <this> & that'})
+        self.assertIn('How should I save this?', answer.call_args.args[0])
+        labels = [row[0].text for row in answer.call_args.kwargs['reply_markup'].inline_keyboard]
+        self.assertIn('🗂 Task', labels)
+        self.assertIn('📋 Habit', labels)
+        self.assertIn('🔔 Just a reminder', labels)
 
     async def test_caption_forward_explains_media_limit(self):
         with patch.object(reminders, 'get_or_create_user', AsyncMock()), patch.object(Message, 'answer', AsyncMock()) as answer:
             await reminders.forward_to_reminder(self.message(caption='A useful caption'), self.state)
-        self.assertEqual((await self.state.get_data())['message'], 'A useful caption')
+        self.assertEqual((await self.state.get_data())['captured_text'], 'A useful caption')
         self.assertIn("media won't be included", answer.call_args_list[0].args[0])
 
     async def test_invalid_forwards_do_not_start_flow(self):
@@ -63,14 +68,21 @@ class ForwardReminderTests(unittest.IsolatedAsyncioTestCase):
             await reminders.forward_to_reminder(self.message(text='Replacement quote'), self.state)
         self.assertEqual(await self.state.get_data(), {'reminder_id': 7, 'message': 'Replacement quote'})
 
+    async def test_forward_during_new_reminder_setup_still_asks_type(self):
+        await self.state.set_state(ReminderStates.text)
+        with patch.object(reminders, 'get_or_create_user', AsyncMock()), patch.object(Message, 'answer', AsyncMock()):
+            await reminders.forward_to_reminder(self.message(text='Saved quote'), self.state)
+        self.assertEqual(await self.state.get_state(), ForwardCaptureStates.choice.state)
+        self.assertEqual(await self.state.get_data(), {'captured_text': 'Saved quote'})
+
     async def test_dispatch_treats_forwarded_command_as_content(self):
         dp = Dispatcher(storage=self.storage)
         register_all_routers(dp)
         msg = self.message(text='/start', entities=[{'type': 'bot_command', 'offset': 0, 'length': 6}])
         with patch.object(reminders, 'get_or_create_user', AsyncMock()), patch.object(Message, 'answer', AsyncMock()) as answer:
             await dp.feed_update(bot, Update(update_id=1, message=msg))
-        self.assertEqual((await self.state.get_data())['message'], '/start')
-        self.assertEqual(answer.call_args.args[0], 'How often?')
+        self.assertEqual((await self.state.get_data())['captured_text'], '/start')
+        self.assertIn('How should I save this?', answer.call_args.args[0])
 
         # Saved Messages/copies may have no forward_origin at all.
         for fields, expected in (
@@ -80,9 +92,9 @@ class ForwardReminderTests(unittest.IsolatedAsyncioTestCase):
             await self.state.clear()
             with patch.object(reminders, 'get_or_create_user', AsyncMock()), patch.object(Message, 'answer', AsyncMock()) as answer:
                 await dp.feed_update(bot, Update(update_id=2, message=self.message(forward_origin=None, **fields)))
-            self.assertEqual((await self.state.get_data())['message'], expected)
-            self.assertEqual(await self.state.get_state(), ReminderStates.frequency.state)
-            self.assertEqual(answer.call_args.args[0], 'How often?')
+            self.assertEqual((await self.state.get_data())['captured_text'], expected)
+            self.assertEqual(await self.state.get_state(), ForwardCaptureStates.choice.state)
+            self.assertIn('How should I save this?', answer.call_args.args[0])
 
         # Navigation remains navigation, even with a pending reminder.
         with patch.object(Message, 'answer', AsyncMock()) as answer:
@@ -102,3 +114,29 @@ class ForwardReminderTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(Message, 'answer', AsyncMock()):
             await dp.feed_update(bot, Update(update_id=5, message=self.message(forward_origin=None, text='Another quote')))
         self.assertEqual(await self.state.get_data(), {'message': 'Existing quote'})
+
+    async def test_each_choice_continues_with_prefilled_text(self):
+        full = 'First line <&>\n' + 'a' * 250
+        for choice, next_state, field in (
+            ('task', TaskCreateStates.category, 'title'),
+            ('habit', HabitCreateStates.kind, 'name'),
+            ('reminder', ReminderStates.frequency, 'message'),
+        ):
+            await self.state.clear()
+            await self.state.update_data(captured_text=full)
+            await self.state.set_state(ForwardCaptureStates.choice)
+            cb = SimpleNamespace(
+                data=f'capture:{choice}', from_user=SimpleNamespace(id=42),
+                message=SimpleNamespace(edit_text=AsyncMock()), answer=AsyncMock(),
+            )
+            with patch.object(reminders, 'category_picker_kb', AsyncMock()):
+                await reminders.choose_captured_type(cb, self.state)
+            data = await self.state.get_data()
+            self.assertEqual(await self.state.get_state(), next_state.state)
+            if choice == 'reminder':
+                self.assertEqual(data[field], full)
+            else:
+                self.assertEqual(data[field], 'First line <&>')
+                self.assertEqual(data['forwarded_text'], full)
+            cb.message.edit_text.assert_awaited_once()
+            cb.answer.assert_awaited_once()

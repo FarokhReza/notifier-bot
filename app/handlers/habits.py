@@ -325,6 +325,7 @@ async def _save(cb: CallbackQuery, state: FSMContext):
             user_id=cb.from_user.id,
             category_id=data.get("category_id"),
             name=data["name"],
+            description=data.get("forwarded_text"),
             kind=HabitKind(data["kind"]),
             frequency=HabitFrequency(data["frequency"]),
             target_per_period=data.get("target_per_period", 1),
@@ -336,7 +337,7 @@ async def _save(cb: CallbackQuery, state: FSMContext):
         hid = h.id
 
     await cb.message.edit_text(
-        f"✅ Habit <b>{data['name']}</b> created.",
+        f"✅ Habit <b>{escape(data['name'])}</b> created.",
         parse_mode="HTML",
     )
     await cb.message.answer(

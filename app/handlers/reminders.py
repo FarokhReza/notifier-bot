@@ -13,10 +13,10 @@ from app.bot import scheduler
 from app.core.time import get_user_tz
 from app.core.users import get_or_create_user
 from app.services.scheduler import schedule_standalone_reminder
-from app.ui.keyboards import cancel_kb
+from app.ui.keyboards import cancel_kb, category_picker_kb, habit_kind_kb
 from database import AsyncSessionLocal
 from models import Reminder
-from states import ReminderStates
+from states import ForwardCaptureStates, HabitCreateStates, ReminderStates, TaskCreateStates
 
 router = Router(name="reminders")
 forward_router = Router(name="forward_reminders")
@@ -87,16 +87,23 @@ async def reminder_text(msg: Message, state: FSMContext):
         return
     await state.update_data(message=text)
     await state.set_state(ReminderStates.frequency)
+    await msg.answer("How often?", reply_markup=frequency_kb())
+
+
+def frequency_kb() -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text=label, callback_data=f"reminder_freq:{key}")]
             for key, (label, _) in FREQUENCIES.items()]
     rows.append([InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")])
-    await msg.answer("How often?", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 @forward_router.message(F.chat.type == "private", F.forward_origin)
 async def forward_to_reminder(msg: Message, state: FSMContext):
     """Capture forwards before command and form handlers can consume them."""
     current = await state.get_state()
+    if current == ReminderStates.text.state and (await state.get_data()).get("reminder_id"):
+        await reminder_text(msg, state)
+        return
     if current not in (None, ReminderStates.text.state):
         await msg.answer(
             "Please finish your current setup first, or tap Home to cancel it, "
@@ -114,11 +121,60 @@ async def forward_to_reminder(msg: Message, state: FSMContext):
         await msg.answer("This message is too long. Please send a shorter version (up to 3000 characters).")
         return
     await get_or_create_user(msg.from_user)
-    if current is None:
-        await state.clear()
+    await state.clear()
+    await state.update_data(captured_text=text)
+    await state.set_state(ForwardCaptureStates.choice)
     if msg.caption and not msg.text:
-        await msg.answer("I'll use the caption as your reminder. The attached media won't be included.")
-    await reminder_text(msg, state)
+        await msg.answer("I'll use the caption. The attached media won't be included.")
+    await msg.answer(
+        f"How should I save this?\n\n{escape(text[:250])}{'…' if len(text) > 250 else ''}",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🗂 Task", callback_data="capture:task")],
+            [InlineKeyboardButton(text="📋 Habit", callback_data="capture:habit")],
+            [InlineKeyboardButton(text="🔔 Just a reminder", callback_data="capture:reminder")],
+            [InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")],
+        ]),
+    )
+
+
+@forward_router.callback_query(ForwardCaptureStates.choice, F.data.startswith("capture:"))
+async def choose_captured_type(cb: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    text = data.get("captured_text")
+    if not text:
+        await state.clear()
+        await cb.answer("This message expired. Please forward it again.", show_alert=True)
+        return
+    choice = cb.data.split(":", 1)[1]
+    if choice == "reminder":
+        await state.clear()
+        await state.update_data(message=text)
+        await state.set_state(ReminderStates.frequency)
+        await cb.message.edit_text("How often?", reply_markup=frequency_kb())
+    elif choice == "task":
+        title = text.splitlines()[0][:200]
+        await state.clear()
+        await state.update_data(title=title, forwarded_text=text)
+        await state.set_state(TaskCreateStates.category)
+        kb = await category_picker_kb(cb.from_user.id, "task_cat")
+        await cb.message.edit_text(
+            f"Task: {escape(title)}\nChoose a category (or skip):",
+            parse_mode="HTML", reply_markup=kb,
+        )
+    elif choice == "habit":
+        name = text.splitlines()[0][:120]
+        await state.clear()
+        await state.update_data(name=name, forwarded_text=text)
+        await state.set_state(HabitCreateStates.kind)
+        await cb.message.edit_text(
+            f"Habit: {escape(name)}\nDo you want to build or avoid it?",
+            parse_mode="HTML", reply_markup=habit_kind_kb(),
+        )
+    else:
+        await cb.answer("Choose one of the listed options.")
+        return
+    await cb.answer()
 
 
 @capture_router.message(

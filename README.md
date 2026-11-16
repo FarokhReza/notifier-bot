@@ -10,7 +10,10 @@ its text and schedule or delete it. Schedules survive restarts and follow
 timezone changes. This uses the existing reminders table; no migration is needed.
 
 You can also forward a text message directly to the bot in private chat, then
-choose its frequency and time. Forwarded media captions are saved as text;
+choose **Task**, **Habit**, or **Just a reminder**. A task continues to its
+category and deadline; a habit continues to its kind and schedule; a standalone
+reminder continues to its frequency and time. The first line becomes the task
+title or habit name, and the full text is kept as its description. Forwarded media captions are saved as text;
 attachments and original sender attribution are not retained. Messages must
 contain 1–3000 characters. Finish or cancel an existing setup before forwarding
 another message. Nothing is saved until you choose a time.

@@ -31,3 +31,7 @@ class ReminderStates(StatesGroup):
     text = State()
     frequency = State()
     time = State()
+
+
+class ForwardCaptureStates(StatesGroup):
+    choice = State()
