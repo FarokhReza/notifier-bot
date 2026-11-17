@@ -1,4 +1,5 @@
 from aiogram import Router, F
+from html import escape
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 from sqlalchemy import select, delete, or_, and_
@@ -6,24 +7,23 @@ from sqlalchemy import select, delete, or_, and_
 from database import AsyncSessionLocal
 from models import Category
 from states import CategoryCreateStates
-from app.ui.keyboards import main_menu_kb, cancel_kb
+from app.ui.keyboards import home_nav_kb, cancel_kb
 
 router = Router(name="categories")
 
 
-@router.callback_query(F.data == "menu:categories")
-async def categories_menu(cb: CallbackQuery):
+async def build_categories_view(user_id: int):
     async with AsyncSessionLocal() as db:
         cats = (await db.execute(
             select(Category)
-            .where(or_(Category.is_global == True, Category.user_id == cb.from_user.id))
+            .where(or_(Category.is_global == True, Category.user_id == user_id))
             .order_by(Category.is_global.desc(), Category.sort_order, Category.name)
         )).scalars().all()
 
     lines = ["<b>Categories</b>\n"]
     for c in cats:
         scope = "🌍 global" if c.is_global else "🔒 private"
-        lines.append(f"{c.emoji or ''} <b>{c.name}</b> — {scope}")
+        lines.append(f"{escape(c.emoji or '')} <b>{escape(c.name)}</b> — {scope}")
 
     kb_rows = [[InlineKeyboardButton(text="➕ New private category", callback_data="cat:new")]]
     for c in cats:
@@ -32,8 +32,13 @@ async def categories_menu(cb: CallbackQuery):
                 text=f"🗑 {c.name}", callback_data=f"cat:delete:{c.id}")])
     kb_rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="menu:root")])
 
-    await cb.message.edit_text("\n".join(lines), parse_mode="HTML",
-                               reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows))
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+
+@router.callback_query(F.data == "menu:categories")
+async def categories_menu(cb: CallbackQuery):
+    text, kb = await build_categories_view(cb.from_user.id)
+    await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     await cb.answer()
 
 
@@ -59,8 +64,8 @@ async def cat_name(msg: Message, state: FSMContext):
                         is_global=False, sort_order=100))
         await db.commit()
     await state.clear()
-    await msg.answer(f"✅ Category <b>{name}</b> created.",
-                     parse_mode="HTML", reply_markup=main_menu_kb())
+    await msg.answer(f"✅ Category <b>{escape(name)}</b> created.",
+                     parse_mode="HTML", reply_markup=home_nav_kb())
 
 
 @router.callback_query(F.data.startswith("cat:delete:"))

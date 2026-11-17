@@ -5,6 +5,7 @@ no Telegram API calls. This avoids circular imports between routers
 (e.g. start.py importing from habits.py).
 """
 from datetime import datetime
+from html import escape
 
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from sqlalchemy import select
@@ -60,7 +61,7 @@ async def build_today_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
             icon, label = "➖", "skipped"
 
         tag = "🚫" if h.kind == HabitKind.DONT else ""
-        lines.append(f"{icon} {tag} <b>{h.name}</b> — {label}")
+        lines.append(f"{icon} {tag} <b>{escape(h.name)}</b> — {label}")
 
         if h.kind == HabitKind.DO:
             rows.append([
@@ -92,10 +93,10 @@ async def build_habits_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
         lines = ["<b>Your habits</b>\n"]
         for h, c in rows:
             tag = "🚫" if h.kind == HabitKind.DONT else "✅"
-            cat = f" · {c.emoji or ''}{c.name}" if c else ""
+            cat = f" · {escape(c.emoji or '')}{escape(c.name)}" if c else ""
             freq = ("daily" if h.frequency == HabitFrequency.DAILY
                     else f"{h.target_per_period}×/week")
-            lines.append(f"{tag} <b>{h.name}</b>{cat} — <i>{freq}</i>")
+            lines.append(f"{tag} <b>{escape(h.name)}</b>{cat} — <i>{freq}</i>")
         text = "\n".join(lines)
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -128,8 +129,8 @@ async def build_tasks_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
                 # display in user's timezone
                 tz = await get_user_tz(user_id)
                 due = f" · due {t.due_at.astimezone(tz).strftime('%a %d %b %H:%M')}"
-            cat = f"[{c.name}] " if c else ""
-            lines.append(f"• {cat}<b>{t.title}</b>{due}")
+            cat = f"[{escape(c.name)}] " if c else ""
+            lines.append(f"• {cat}<b>{escape(t.title)}</b>{due}")
         text = "\n".join(lines)
 
     kb_rows = [[InlineKeyboardButton(text="➕ New task", callback_data="task:new")]]

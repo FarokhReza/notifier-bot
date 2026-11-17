@@ -18,12 +18,11 @@ from models import (
 from states import HabitCreateStates, HabitReminderEditStates, HabitRenameStates
 from app.core.time import get_user_tz, utcnow
 from app.ui.keyboards import (
-    main_menu_kb, cancel_kb, habit_kind_kb, home_nav_kb,
+    cancel_kb, habit_kind_kb, home_nav_kb,
     habit_frequency_kb, category_picker_kb,
 )
 from app.ui.time_choices import time_choices_kb
 from app.ui.miniapp_keyboard import picker_keyboard
-from app.config import WEBAPP_URL
 from app.services.scheduler import (
     schedule_habit_reminder,
     habit_checkin_keyboard,
@@ -271,19 +270,13 @@ async def habit_edit_reminder_time_save(msg: Message, state: FSMContext):
 
     await state.clear()
     tz = await get_user_tz(msg.from_user.id)
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬅️ Back to habit", callback_data=f"habit:open:{habit_id}")],
-        [InlineKeyboardButton(text="🏠 Main menu", callback_data="menu:root")],
-    ])
     await msg.answer(
         f"✅ Reminder time saved: <b>{new_time.strftime('%H:%M')}</b> "
         f"(<code>{tz.key}</code>).\n"
         "Your next notification will use this time.",
         parse_mode="HTML",
-        reply_markup=kb,
+        reply_markup=home_nav_kb(),
     )
-    if WEBAPP_URL:
-        await msg.answer("Home button restored.", reply_markup=home_nav_kb())
 
 
 # ============================================================
@@ -436,10 +429,8 @@ async def habit_reminder_time(msg: Message, state: FSMContext):
     await msg.answer(
         f"🔔 Reminder set for <b>{t.strftime('%H:%M')}</b>.",
         parse_mode="HTML",
-        reply_markup=main_menu_kb(),
+        reply_markup=home_nav_kb(),
     )
-    if WEBAPP_URL:
-        await msg.answer("Home button restored.", reply_markup=home_nav_kb())
 
 
 @router.callback_query(F.data.startswith("habit_time:"))

@@ -83,11 +83,46 @@ def _safe_zone(tz_name: str) -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
-async def fire_habit_reminder(user_id: int, habit_id: int) -> None:
-    """Send regular reminder with buttons; skip if already logged today."""
+def _recurring_due_today(rem: Reminder, local_now: datetime) -> bool:
+    """Whether this reminder's scheduled local time has passed today."""
+    day = local_now.date()
+    if not rem.time_of_day or rem.last_sent_on == day:
+        return False
+    if local_now.time() < rem.time_of_day:
+        return False
+    if rem.habit_id is None and str(local_now.weekday()) not in (rem.days_of_week or "").split(","):
+        return False
+    # A reminder first created after today's scheduled time starts tomorrow.
+    created_at = getattr(rem, "created_at", None)
+    if created_at is not None:
+        created_local = created_at.astimezone(local_now.tzinfo)
+        if created_local.date() == day and created_local.time() > rem.time_of_day:
+            return False
+    return True
+
+
+def _schedule_recurring_retry(reminder_id: int, kind: str, args: list[int]) -> None:
+    scheduler.add_job(
+        fire_habit_reminder if kind == "habit" else fire_standalone_reminder,
+        trigger=DateTrigger(run_date=utcnow() + timedelta(minutes=5)),
+        args=args, id=f"{kind}_retry_{reminder_id}", replace_existing=True,
+    )
+
+
+async def fire_habit_reminder(reminder_id: int, user_id: int, habit_id: int) -> None:
+    """Send a due daily check-in once, unless the habit is logged today."""
     tz = _safe_zone(await _user_tz_name(user_id))
-    day = datetime.now(tz).date()
+    retry = False
     async with AsyncSessionLocal() as db:
+        rem = (await db.execute(select(Reminder).where(
+            Reminder.id == reminder_id, Reminder.user_id == user_id,
+            Reminder.habit_id == habit_id, Reminder.is_active.is_(True),
+            Reminder.time_of_day.is_not(None), Reminder.fire_at.is_(None),
+        ).with_for_update())).scalar_one_or_none()
+        local_now = utcnow().astimezone(tz)
+        if rem is None or not _recurring_due_today(rem, local_now):
+            return
+        day = local_now.date()
         habit = (await db.execute(select(Habit).where(
             Habit.id == habit_id, Habit.user_id == user_id, Habit.is_active.is_(True)
         ))).scalar_one_or_none()
@@ -96,44 +131,61 @@ async def fire_habit_reminder(user_id: int, habit_id: int) -> None:
             HabitLog.user_id == user_id,
             HabitLog.log_date == day,
         ))).scalar_one_or_none() if habit else None
-    if not habit or logged is not None:
-        return
+        if not habit or logged is not None:
+            return
 
-    tag = "🚫" if habit.kind == HabitKind.DONT else "✅"
-    can_defer = datetime.now(tz).time() < LATER_TIME
-    try:
-        await bot.send_message(
-            user_id,
-            f"⏰ <b>{tag} {escape(habit.name)}</b>\nHow did it go today?",
-            parse_mode="HTML",
-            reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=can_defer),
-        )
-    except Exception as exc:
-        log.warning("habit reminder failed for %s: %s", user_id, exc)
+        tag = "🚫" if habit.kind == HabitKind.DONT else "✅"
+        can_defer = local_now.time() < LATER_TIME
+        try:
+            await bot.send_message(
+                user_id,
+                f"⏰ <b>{tag} {escape(habit.name)}</b>\nHow did it go today?",
+                parse_mode="HTML",
+                reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=can_defer),
+            )
+        except Exception as exc:
+            log.warning("habit reminder %s failed for %s: %s", reminder_id, user_id, exc)
+            retry = True
+        else:
+            rem.last_sent_on = day
+            await db.commit()
+    if retry:
+        _schedule_recurring_retry(reminder_id, "habit", [reminder_id, user_id, habit_id])
 
 
 async def fire_task_reminder(reminder_id: int) -> None:
+    retry_at = None
     async with AsyncSessionLocal() as db:
         rem = (await db.execute(select(Reminder).where(
             Reminder.id == reminder_id, Reminder.is_active.is_(True),
-            Reminder.task_id.is_not(None),
-        ))).scalar_one_or_none()
+            Reminder.task_id.is_not(None), Reminder.delivered_at.is_(None),
+        ).with_for_update())).scalar_one_or_none()
         if rem is None:
             return
         task = (await db.execute(select(Task).where(
             Task.id == rem.task_id, Task.user_id == rem.user_id
         ))).scalar_one_or_none()
-    if not task or task.status != TaskStatus.OPEN:
-        return
-    try:
-        await bot.send_message(
-            rem.user_id,
-            f"⏳ <b>Task reminder:</b> {escape(task.title)}",
-            parse_mode="HTML",
-            reply_markup=home_nav_kb(),
-        )
-    except Exception as exc:
-        log.warning("task reminder failed for %s: %s", rem.user_id, exc)
+        if not task or task.status != TaskStatus.OPEN:
+            rem.is_active = False
+            await db.commit()
+            return
+        label = "Delayed task reminder" if rem.fire_at and utcnow() - rem.fire_at > timedelta(minutes=5) else "Task reminder"
+        try:
+            await bot.send_message(
+                rem.user_id,
+                f"⏳ <b>{label}:</b> {escape(task.title)}",
+                parse_mode="HTML",
+                reply_markup=home_nav_kb(),
+            )
+        except Exception as exc:
+            log.warning("task reminder %s failed for %s: %s", reminder_id, rem.user_id, exc)
+            retry_at = utcnow() + timedelta(minutes=5)
+        else:
+            rem.delivered_at = utcnow()
+            rem.is_active = False
+            await db.commit()
+    if retry_at is not None:
+        schedule_task_reminder(reminder_id, rem.user_id, rem.task_id, retry_at)
 
 
 def _schedule_later_job(reminder_id: int, habit_id: int, day: date, run_at: datetime) -> None:
@@ -259,7 +311,7 @@ async def schedule_habit_reminder(rem_id: int, user_id: int, habit_id: int, t: t
     scheduler.add_job(
         fire_habit_reminder,
         trigger=CronTrigger(hour=t.hour, minute=t.minute, timezone=tz),
-        args=[user_id, habit_id],
+        args=[rem_id, user_id, habit_id],
         id=f"habit_rem_{rem_id}",
         replace_existing=True,
     )
@@ -268,20 +320,35 @@ async def schedule_habit_reminder(rem_id: int, user_id: int, habit_id: int, t: t
 
 async def fire_standalone_reminder(reminder_id: int) -> None:
     """Send saved text without check-ins or habit/task tracking."""
+    retry = False
     async with AsyncSessionLocal() as db:
         rem = (await db.execute(select(Reminder).where(
             Reminder.id == reminder_id, Reminder.is_active.is_(True),
             Reminder.habit_id.is_(None), Reminder.task_id.is_(None),
-        ))).scalar_one_or_none()
-    if rem is None or not rem.message:
-        return
-    try:
-        await bot.send_message(
-            rem.user_id, f"🔔 {rem.message}", parse_mode=None,
-            reply_markup=home_nav_kb(),
-        )
-    except Exception as exc:
-        log.warning("standalone reminder %s failed: %s", reminder_id, exc)
+            Reminder.time_of_day.is_not(None), Reminder.fire_at.is_(None),
+        ).with_for_update())).scalar_one_or_none()
+        if rem is None or not rem.message:
+            return
+        tz_name = (await db.execute(select(User.timezone).where(
+            User.telegram_id == rem.user_id
+        ))).scalar_one_or_none() or "UTC"
+        tz = _safe_zone(tz_name)
+        local_now = utcnow().astimezone(tz)
+        if not _recurring_due_today(rem, local_now):
+            return
+        try:
+            await bot.send_message(
+                rem.user_id, f"🔔 {rem.message}", parse_mode=None,
+                reply_markup=home_nav_kb(),
+            )
+        except Exception as exc:
+            log.warning("standalone reminder %s failed: %s", reminder_id, exc)
+            retry = True
+        else:
+            rem.last_sent_on = local_now.date()
+            await db.commit()
+    if retry:
+        _schedule_recurring_retry(reminder_id, "standalone", [reminder_id])
 
 
 async def schedule_standalone_reminder(rem: Reminder) -> None:
@@ -307,12 +374,29 @@ def schedule_task_reminder(rem_id: int, user_id: int, task_id: int, fire_at: dat
     log.info("scheduled task_rem_%s at %s", rem_id, fire_at)
 
 
+async def _schedule_today_catchup(rem: Reminder, delay_seconds: int) -> bool:
+    tz = _safe_zone(await _user_tz_name(rem.user_id))
+    if not _recurring_due_today(rem, utcnow().astimezone(tz)):
+        return False
+    habit = rem.habit_id is not None
+    scheduler.add_job(
+        fire_habit_reminder if habit else fire_standalone_reminder,
+        trigger=DateTrigger(run_date=utcnow() + timedelta(seconds=delay_seconds)),
+        args=[rem.id, rem.user_id, rem.habit_id] if habit else [rem.id],
+        id=f"{'habit' if habit else 'standalone'}_catchup_{rem.id}",
+        replace_existing=True,
+    )
+    return True
+
+
 async def restore_schedules() -> None:
     async with AsyncSessionLocal() as db:
         rems = (await db.execute(select(Reminder).where(
             Reminder.is_active.is_(True)
         ))).scalars().all()
 
+    overdue_task_count = 0
+    catchup_count = 0
     for rem in rems:
         day = _later_day(rem.message)
         if rem.habit_id and day is not None and rem.fire_at:
@@ -328,14 +412,25 @@ async def restore_schedules() -> None:
             _schedule_later_job(rem.id, rem.habit_id, day, run_at)
         elif rem.habit_id and rem.time_of_day:
             await schedule_habit_reminder(rem.id, rem.user_id, rem.habit_id, rem.time_of_day)
-        elif rem.task_id and rem.fire_at and rem.fire_at > utcnow():
-            schedule_task_reminder(rem.id, rem.user_id, rem.task_id, rem.fire_at)
+            if await _schedule_today_catchup(rem, 2 * (catchup_count + 1)):
+                catchup_count += 1
+        elif rem.task_id and rem.fire_at and rem.delivered_at is None:
+            if rem.fire_at > utcnow():
+                run_at = rem.fire_at
+            else:
+                # A one-shot job vanished while the bot was offline. Spread
+                # catch-up deliveries to avoid a burst after a long outage.
+                overdue_task_count += 1
+                run_at = utcnow() + timedelta(seconds=2 * overdue_task_count)
+            schedule_task_reminder(rem.id, rem.user_id, rem.task_id, run_at)
         elif rem.habit_id is None and rem.task_id is None and rem.time_of_day and rem.days_of_week:
             await schedule_standalone_reminder(rem)
+            if await _schedule_today_catchup(rem, 2 * (catchup_count + 1)):
+                catchup_count += 1
 
 
 async def reschedule_user_reminders(user_id: int) -> None:
-    """Rebuild regular reminders and rebase today's 23:55 job after timezone edit."""
+    """Rebuild reminders after timezone edit, including today's due pings."""
     tz = _safe_zone(await _user_tz_name(user_id))
     async with AsyncSessionLocal() as db:
         rems = (await db.execute(select(Reminder).where(
@@ -355,6 +450,8 @@ async def reschedule_user_reminders(user_id: int) -> None:
                     rem.is_active = False
         await db.commit()
 
+    overdue_task_count = 0
+    catchup_count = 0
     for rem in rems:
         day = _later_day(rem.message)
         job_id = _later_job_id(rem.habit_id, day) if rem.habit_id and day else (
@@ -364,14 +461,31 @@ async def reschedule_user_reminders(user_id: int) -> None:
         )
         if scheduler.get_job(job_id):
             scheduler.remove_job(job_id)
+        if rem.habit_id and day is None:
+            catchup_id = f"habit_catchup_{rem.id}"
+        elif rem.habit_id is None and rem.task_id is None:
+            catchup_id = f"standalone_catchup_{rem.id}"
+        else:
+            catchup_id = None
+        if catchup_id and scheduler.get_job(catchup_id):
+            scheduler.remove_job(catchup_id)
         if rem.habit_id and day is not None:
             continue
         if rem.habit_id and rem.time_of_day:
             await schedule_habit_reminder(rem.id, rem.user_id, rem.habit_id, rem.time_of_day)
-        elif rem.task_id and rem.fire_at and rem.fire_at > utcnow():
-            schedule_task_reminder(rem.id, rem.user_id, rem.task_id, rem.fire_at)
+            if await _schedule_today_catchup(rem, 2 * (catchup_count + 1)):
+                catchup_count += 1
+        elif rem.task_id and rem.fire_at and rem.delivered_at is None:
+            if rem.fire_at > utcnow():
+                run_at = rem.fire_at
+            else:
+                overdue_task_count += 1
+                run_at = utcnow() + timedelta(seconds=2 * overdue_task_count)
+            schedule_task_reminder(rem.id, rem.user_id, rem.task_id, run_at)
         elif rem.habit_id is None and rem.task_id is None and rem.time_of_day and rem.days_of_week:
             await schedule_standalone_reminder(rem)
+            if await _schedule_today_catchup(rem, 2 * (catchup_count + 1)):
+                catchup_count += 1
 
     for rem_id, habit_id, day, run_at in deferred_jobs:
         _schedule_later_job(rem_id, habit_id, day, run_at)

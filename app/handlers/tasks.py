@@ -13,8 +13,7 @@ from database import AsyncSessionLocal
 from models import Task, Category, Reminder, TaskStatus
 from states import TaskCreateStates, TaskRenameStates, TaskReminderStates
 from app.core.time import get_user_tz, utcnow
-from app.ui.keyboards import main_menu_kb, cancel_kb, category_picker_kb, home_nav_kb
-from app.config import WEBAPP_URL
+from app.ui.keyboards import cancel_kb, category_picker_kb, home_nav_kb
 from app.ui.time_choices import task_date_kb, task_day_kb, time_choices_kb
 from app.ui.miniapp_keyboard import picker_keyboard
 from app.services.scheduler import schedule_task_reminder
@@ -178,19 +177,15 @@ async def task_add_reminder_time(msg: Message, state: FSMContext):
                 await db.commit()
                 await db.refresh(rem)
     await state.clear()
-    if WEBAPP_URL:
-        await msg.answer("Home button restored.", reply_markup=home_nav_kb())
     if task is None:
-        await msg.answer("Task not found. It may have been completed or deleted.")
+        await msg.answer("Task not found. It may have been completed or deleted.", reply_markup=home_nav_kb())
     elif existing is not None:
-        await msg.answer("This task already has a reminder at that time.")
+        await msg.answer("This task already has a reminder at that time.", reply_markup=home_nav_kb())
     else:
         schedule_task_reminder(rem.id, msg.from_user.id, tid, fire)
         await msg.answer(
             f"🔔 Reminder added for {fire.astimezone(tz):%Y-%m-%d %H:%M}.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="⬅️ Back to task", callback_data=f"task:open:{tid}")],
-            ]),
+            reply_markup=home_nav_kb(),
         )
 
 
@@ -517,15 +512,7 @@ async def _save_task(source, state: FSMContext, due):
 
     if isinstance(source, CallbackQuery):
         await source.message.edit_text(text, parse_mode="HTML")
-        await source.message.answer("Open the task to add more reminders.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🗂 Open task", callback_data=f"task:open:{tid}")],
-        ]))
-        if WEBAPP_URL:
-            await source.message.answer("Home button restored.", reply_markup=home_nav_kb())
+        await source.message.answer("Open Tasks below to add more reminders.", reply_markup=home_nav_kb())
         await source.answer()
     else:
-        await source.answer(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🗂 Open task / add reminders", callback_data=f"task:open:{tid}")],
-        ]))
-        if WEBAPP_URL:
-            await source.answer("Home button restored.", reply_markup=home_nav_kb())
+        await source.answer(text, parse_mode="HTML", reply_markup=home_nav_kb())

@@ -15,11 +15,10 @@ from app.services.scheduler import reschedule_user_reminders
 router = Router(name="settings")
 
 
-@router.callback_query(F.data == "menu:settings")
-async def settings_menu(cb: CallbackQuery):
+async def build_settings_view(user_id: int):
     async with AsyncSessionLocal() as db:
         user = (await db.execute(
-            select(User).where(User.telegram_id == cb.from_user.id)
+            select(User).where(User.telegram_id == user_id)
         )).scalar_one_or_none()
 
     tz_name = user.timezone if user else "UTC"
@@ -34,7 +33,13 @@ async def settings_menu(cb: CallbackQuery):
         f"🌍 Timezone: <code>{tz_name}</code>\n"
         f"🕐 Current time there: {now_local}"
     )
-    await cb.message.edit_text(text, parse_mode="HTML", reply_markup=settings_kb())
+    return text, settings_kb()
+
+
+@router.callback_query(F.data == "menu:settings")
+async def settings_menu(cb: CallbackQuery):
+    text, kb = await build_settings_view(cb.from_user.id)
+    await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     await cb.answer()
 
 

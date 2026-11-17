@@ -17,7 +17,6 @@ from app.services.scheduler import schedule_standalone_reminder
 from app.ui.keyboards import cancel_kb, category_picker_kb, habit_kind_kb, home_nav_kb
 from app.ui.time_choices import time_choices_kb
 from app.ui.miniapp_keyboard import picker_keyboard
-from app.config import WEBAPP_URL
 from database import AsyncSessionLocal
 from models import Reminder
 from states import ForwardCaptureStates, HabitCreateStates, ReminderStates, TaskCreateStates
@@ -279,9 +278,8 @@ async def reminder_time(msg: Message, state: FSMContext):
         await schedule_standalone_reminder(rem)
     await state.clear()
     text, kb = await build_reminders_view(msg.from_user.id)
-    await msg.answer(f"✅ Reminder saved for {value}.\n\n{text}", reply_markup=kb)
-    if WEBAPP_URL:
-        await msg.answer("Home button restored.", reply_markup=home_nav_kb())
+    await msg.answer(f"✅ Reminder saved for {value}.", reply_markup=home_nav_kb())
+    await msg.answer(text, reply_markup=kb)
 
 
 @router.callback_query(F.data.startswith("reminder:open:"))

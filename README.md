@@ -1,6 +1,9 @@
 # Notifier Bot
 
 Telegram bot for tracking habits (do / don't) and one-off tasks with deadlines.
+The persistent chat keyboard contains Reminders, Today, Habits, Tasks,
+Categories, Settings, and Home. Open a section there; buttons attached to a
+message are for actions on that specific item or for confirming a choice.
 Open a habit or task from the menu and tap **Edit title** to rename it.
 The current title appears with a **Copy title** button; paste it into the chat
 box, change the wording, and send it back.
@@ -8,6 +11,11 @@ box, change the wording, and send it back.
 Standalone reminders repeat quotes or other text without done/missed tracking.
 Open a saved reminder to pause or resume it. Open a task to add multiple
 reminders at specific future dates and times, or remove an upcoming reminder.
+If the bot is offline when a task reminder is due, it sends that reminder
+after restarting while the task is still open. Successful one-time deliveries
+are recorded, and temporary Telegram delivery failures are retried after five
+minutes. On the first upgrade to this version, already-overdue task reminders
+from older versions are retired because their prior delivery status is unknown.
 Task deadlines and extra task reminders open a Telegram Mini App with the
 phone's date and time controls when `WEBAPP_URL` is configured. Habit and
 recurring reminders open its time-only control. The bot confirms the choice in
@@ -17,7 +25,11 @@ Open **Home → 🔔 Reminders** (or `/reminders`), add your text, choose every
 day, weekdays (Mon–Fri), or weekends (Sat–Sun), and enter a 24-hour time such
 as `09:00`. Set your timezone under Settings. Open a saved reminder to edit
 its text and schedule or delete it. Schedules survive restarts and follow
-timezone changes. This uses the existing reminders table; no migration is needed.
+timezone changes. If the bot was offline at a habit or recurring text reminder's
+scheduled time, it sends today's reminder after restarting. It does not replay
+older days, and each recurring reminder is sent at most once per local day.
+The bot adds a delivery-date column automatically on upgrade. To avoid duplicate
+messages, reminders already due on that first upgrade are not replayed that day.
 
 You can also forward a text message directly to the bot in private chat, then
 choose **Task**, **Habit**, or **Just a reminder**. A task continues to its

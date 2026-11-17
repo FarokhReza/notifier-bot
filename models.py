@@ -227,6 +227,8 @@ class Reminder(Base):
     time_of_day  = Column(Time, nullable=True)
     days_of_week = Column(String(20), nullable=True)     # "0,1,2,3,4,5,6" Mon=0
     fire_at      = Column(DateTime(timezone=True), nullable=True)
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+    last_sent_on = Column(Date, nullable=True)  # local day of the last recurring delivery
 
     message    = Column(Text, nullable=True)
     is_active  = Column(Boolean, nullable=False, default=True)

@@ -1,4 +1,4 @@
-"""All inline keyboard builders. Handlers import from here.
+"""Navigation and contextual keyboard builders.
 
 Keeps callback_data prefixes consistent across the codebase.
 """
@@ -16,31 +16,18 @@ from models import Category
 # Generic
 # ----------------------------------------------------------------
 def home_nav_kb() -> ReplyKeyboardMarkup:
-    """Persistent Telegram keyboard below the chat, even after reminders."""
+    """Persistent main navigation below the chat."""
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="🏠 Home")]],
+        keyboard=[
+            [KeyboardButton(text="🔔 Reminders"), KeyboardButton(text="✅ Today")],
+            [KeyboardButton(text="📋 Habits"), KeyboardButton(text="🗂 Tasks")],
+            [KeyboardButton(text="📁 Categories"), KeyboardButton(text="⚙️ Settings")],
+            [KeyboardButton(text="🏠 Home")],
+        ],
         resize_keyboard=True,
         is_persistent=True,
-        input_field_placeholder="Tap 🏠 Home to open the menu",
+        input_field_placeholder="Choose a section or send a message",
     )
-
-
-def main_menu_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔔 Reminders", callback_data="menu:reminders")],
-        [
-            InlineKeyboardButton(text="✅ Today",      callback_data="menu:today"),
-            InlineKeyboardButton(text="📋 Habits",     callback_data="menu:habits"),
-        ],
-        [
-            InlineKeyboardButton(text="🗂 Tasks",      callback_data="menu:tasks"),
-            InlineKeyboardButton(text="📁 Categories", callback_data="menu:categories"),
-        ],
-        [
-            InlineKeyboardButton(text="📊 Stats",      callback_data="menu:stats"),
-            InlineKeyboardButton(text="⚙️ Settings",   callback_data="menu:settings"),
-        ],
-    ])
 
 
 def back_kb(target: str = "menu:root") -> InlineKeyboardMarkup:

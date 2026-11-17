@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -10,7 +10,9 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
     def reminder(self, **overrides):
         values = dict(id=12, user_id=42, habit_id=None, task_id=None,
                       message='Remember <this> & that', is_active=True,
-                      time_of_day=time(9, 30), days_of_week='0,1,2,3,4', fire_at=None)
+                      time_of_day=time(9, 30), days_of_week='0,1,2,3,4', fire_at=None,
+                      delivered_at=None, last_sent_on=None,
+                      created_at=datetime(2026, 11, 16, tzinfo=timezone.utc))
         values.update(overrides)
         return SimpleNamespace(**values)
 
@@ -18,8 +20,12 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
         result = MagicMock()
         result.scalars.return_value.all.return_value = reminders or []
         result.scalar_one_or_none.return_value = reminder
+        timezone_result = MagicMock()
+        timezone_result.scalar_one_or_none.return_value = 'UTC'
         db = AsyncMock()
-        db.execute.return_value = result
+        db.execute.side_effect = lambda stmt: (
+            timezone_result if 'users.timezone' in str(stmt) else result
+        )
         factory = MagicMock()
         factory.return_value.__aenter__ = AsyncMock(return_value=db)
         factory.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -41,12 +47,19 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_delivery_is_plain_text_without_checkins(self):
         rem = self.reminder()
-        with patch.object(service, 'AsyncSessionLocal', self.database(reminder=rem)), patch.object(service.bot, 'send_message', AsyncMock()) as send:
+        now = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', self.database(reminder=rem)), \
+             patch.object(service, '_user_tz_name', AsyncMock(return_value='UTC')), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service.bot, 'send_message', AsyncMock()) as send:
             await service.fire_standalone_reminder(rem.id)
         self.assertEqual(send.call_args.args, (42, '🔔 Remember <this> & that'))
         self.assertIsNone(send.call_args.kwargs['parse_mode'])
         keyboard = send.call_args.kwargs['reply_markup']
-        self.assertEqual(keyboard.keyboard[0][0].text, '🏠 Home')
+        labels = {button.text for row in keyboard.keyboard for button in row}
+        self.assertIn('🏠 Home', labels)
+        self.assertIn('🔔 Reminders', labels)
+        self.assertEqual(rem.last_sent_on, date(2026, 11, 17))
 
     async def test_deleted_or_inactive_reminder_is_not_sent(self):
         with patch.object(service, 'AsyncSessionLocal', self.database()), patch.object(service.bot, 'send_message', AsyncMock()) as send:
@@ -55,15 +68,18 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_restart_restores_standalone_schedule(self):
         rem = self.reminder(message='habit_later:2026-11-11')
-        with patch.object(service, 'AsyncSessionLocal', self.database(reminders=[rem])), patch.object(service, 'schedule_standalone_reminder', AsyncMock()) as schedule:
+        with patch.object(service, 'AsyncSessionLocal', self.database(reminders=[rem])), \
+             patch.object(service, 'schedule_standalone_reminder', AsyncMock()) as schedule, \
+             patch.object(service, '_schedule_today_catchup', AsyncMock(return_value=False)):
             await service.restore_schedules()
         schedule.assert_awaited_once_with(rem)
 
     async def test_timezone_change_rebuilds_standalone_schedule(self):
         rem = self.reminder(message='habit_later:2026-11-11')
-        with patch.object(service, 'AsyncSessionLocal', self.database(reminders=[rem])), patch.object(service, '_user_tz_name', AsyncMock(return_value='Europe/London')), patch.object(service, 'scheduler') as scheduler, patch.object(service, 'schedule_standalone_reminder', AsyncMock()) as schedule:
+        with patch.object(service, 'AsyncSessionLocal', self.database(reminders=[rem])), patch.object(service, '_user_tz_name', AsyncMock(return_value='Europe/London')), patch.object(service, 'scheduler') as scheduler, patch.object(service, 'schedule_standalone_reminder', AsyncMock()) as schedule, patch.object(service, '_schedule_today_catchup', AsyncMock(return_value=False)):
             await service.reschedule_user_reminders(42)
-        scheduler.remove_job.assert_called_once_with('standalone_rem_12')
+        self.assertEqual([call.args[0] for call in scheduler.remove_job.call_args_list],
+                         ['standalone_rem_12', 'standalone_catchup_12'])
         schedule.assert_awaited_once_with(rem)
 
     async def test_multiple_task_reminders_have_independent_jobs(self):
@@ -79,3 +95,148 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(service, 'AsyncSessionLocal', self.database()), patch.object(service.bot, 'send_message', AsyncMock()) as send:
             await service.fire_task_reminder(10)
         send.assert_not_awaited()
+
+    async def test_restart_catches_up_overdue_task_once(self):
+        past = datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc)
+        rem = self.reminder(task_id=7, time_of_day=None, days_of_week=None, fire_at=past)
+        with patch.object(service, 'AsyncSessionLocal', self.database(reminders=[rem])), \
+             patch.object(service, 'utcnow', return_value=datetime(2026, 11, 17, 8, 0, tzinfo=timezone.utc)), \
+             patch.object(service, 'schedule_task_reminder') as schedule:
+            await service.restore_schedules()
+        schedule.assert_called_once()
+        args = schedule.call_args.args
+        self.assertEqual(args[:3], (12, 42, 7))
+        self.assertEqual(args[3], datetime(2026, 11, 17, 8, 0, 2, tzinfo=timezone.utc))
+
+    async def test_restore_skips_already_delivered_task(self):
+        past = datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc)
+        rem = self.reminder(task_id=7, time_of_day=None, days_of_week=None,
+                            fire_at=past, delivered_at=past)
+        with patch.object(service, 'AsyncSessionLocal', self.database(reminders=[rem])), \
+             patch.object(service, 'schedule_task_reminder') as schedule:
+            await service.restore_schedules()
+        schedule.assert_not_called()
+
+    async def test_success_marks_task_reminder_delivered(self):
+        rem = self.reminder(task_id=7, fire_at=datetime(2026, 11, 16, 8, tzinfo=timezone.utc))
+        task = SimpleNamespace(id=7, user_id=42, title='Read 10 pages', status=service.TaskStatus.OPEN)
+        first = MagicMock()
+        first.scalar_one_or_none.return_value = rem
+        second = MagicMock()
+        second.scalar_one_or_none.return_value = task
+        factory = self.database()
+        db = factory.return_value.__aenter__.return_value
+        db.execute.side_effect = [first, second]
+        now = datetime(2026, 11, 17, 8, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', factory), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service.bot, 'send_message', AsyncMock()) as send:
+            await service.fire_task_reminder(12)
+        send.assert_awaited_once()
+        self.assertIn('Delayed task reminder', send.call_args.args[1])
+        self.assertEqual(rem.delivered_at, now)
+        self.assertFalse(rem.is_active)
+        db.commit.assert_awaited_once()
+
+    async def test_failed_send_stays_pending_and_retries(self):
+        rem = self.reminder(task_id=7, fire_at=datetime(2026, 11, 16, 8, tzinfo=timezone.utc))
+        task = SimpleNamespace(id=7, user_id=42, title='Read', status=service.TaskStatus.OPEN)
+        first = MagicMock()
+        first.scalar_one_or_none.return_value = rem
+        second = MagicMock()
+        second.scalar_one_or_none.return_value = task
+        factory = self.database()
+        db = factory.return_value.__aenter__.return_value
+        db.execute.side_effect = [first, second]
+        now = datetime(2026, 11, 17, 8, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', factory), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service.bot, 'send_message', AsyncMock(side_effect=RuntimeError('offline'))), \
+             patch.object(service, 'schedule_task_reminder') as schedule:
+            await service.fire_task_reminder(12)
+        self.assertTrue(rem.is_active)
+        self.assertIsNone(rem.delivered_at)
+        db.commit.assert_not_awaited()
+        self.assertEqual(schedule.call_args.args[3], now + service.timedelta(minutes=5))
+
+    async def test_restart_catches_up_habit_and_standalone_only_once_today(self):
+        habit = self.reminder(id=21, habit_id=8, message=None, time_of_day=time(9))
+        text_rem = self.reminder(id=22)
+        sent = self.reminder(id=23, last_sent_on=date(2026, 11, 17))
+        now = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', self.database(reminders=[habit, text_rem, sent])), \
+             patch.object(service, '_user_tz_name', AsyncMock(return_value='UTC')), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service, 'scheduler') as scheduler:
+            await service.restore_schedules()
+        jobs = {call.kwargs['id']: call.kwargs for call in scheduler.add_job.call_args_list}
+        self.assertIn('habit_catchup_21', jobs)
+        self.assertEqual(jobs['habit_catchup_21']['args'], [21, 42, 8])
+        self.assertIn('standalone_catchup_22', jobs)
+        self.assertNotIn('standalone_catchup_23', jobs)
+
+    async def test_restart_skips_future_time_and_other_weekday(self):
+        future = self.reminder(id=24, time_of_day=time(11))
+        other_day = self.reminder(id=25, days_of_week='4')
+        just_created = self.reminder(
+            id=27, created_at=datetime(2026, 11, 17, 9, 45, tzinfo=timezone.utc),
+        )
+        now = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', self.database(reminders=[future, other_day, just_created])), \
+             patch.object(service, '_user_tz_name', AsyncMock(return_value='UTC')), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service, 'scheduler') as scheduler:
+            await service.restore_schedules()
+        ids = [call.kwargs['id'] for call in scheduler.add_job.call_args_list]
+        self.assertNotIn('standalone_catchup_24', ids)
+        self.assertNotIn('standalone_catchup_25', ids)
+        self.assertNotIn('standalone_catchup_27', ids)
+
+    async def test_successful_habit_checkin_is_not_sent_twice(self):
+        rem = self.reminder(id=26, habit_id=8, message=None, time_of_day=time(9))
+        habit = SimpleNamespace(id=8, name='Read 10 pages', kind=service.HabitKind.DO)
+        results = []
+        for value in (rem, habit, None, rem):
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = value
+            results.append(result)
+        factory = self.database()
+        db = factory.return_value.__aenter__.return_value
+        db.execute.side_effect = results
+        now = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', factory), \
+             patch.object(service, '_user_tz_name', AsyncMock(return_value='UTC')), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service.bot, 'send_message', AsyncMock()) as send:
+            await service.fire_habit_reminder(26, 42, 8)
+            await service.fire_habit_reminder(26, 42, 8)
+        send.assert_awaited_once()
+        self.assertEqual(rem.last_sent_on, date(2026, 11, 17))
+        db.commit.assert_awaited_once()
+
+    async def test_successful_standalone_is_not_sent_twice(self):
+        rem = self.reminder()
+        factory = self.database(reminder=rem)
+        now = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', factory), \
+             patch.object(service, '_user_tz_name', AsyncMock(return_value='UTC')), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service.bot, 'send_message', AsyncMock()) as send:
+            await service.fire_standalone_reminder(rem.id)
+            await service.fire_standalone_reminder(rem.id)
+        send.assert_awaited_once()
+        factory.return_value.__aenter__.return_value.commit.assert_awaited_once()
+
+    async def test_failed_standalone_send_can_retry_today(self):
+        rem = self.reminder()
+        factory = self.database(reminder=rem)
+        now = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', factory), \
+             patch.object(service, '_user_tz_name', AsyncMock(return_value='UTC')), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service, 'scheduler') as scheduler, \
+             patch.object(service.bot, 'send_message', AsyncMock(side_effect=RuntimeError('offline'))):
+            await service.fire_standalone_reminder(rem.id)
+        self.assertIsNone(rem.last_sent_on)
+        factory.return_value.__aenter__.return_value.commit.assert_not_awaited()
+        self.assertEqual(scheduler.add_job.call_args.kwargs['id'], 'standalone_retry_12')
