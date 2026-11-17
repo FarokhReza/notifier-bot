@@ -1,4 +1,9 @@
-"""Small public page for Telegram's native date and time controls."""
+"""Telegram Mini App pages for clock and timezone selection."""
+import json
+from functools import lru_cache
+from pathlib import Path
+from zoneinfo import available_timezones
+
 from aiohttp import web
 
 from app.config import WEBAPP_HOST, WEBAPP_PORT
@@ -74,9 +79,37 @@ async def page(_request: web.Request) -> web.Response:
     })
 
 
-async def start_webapp_server() -> web.AppRunner:
+@lru_cache(maxsize=1)
+def _timezone_html() -> str:
+    template = (Path(__file__).with_name("miniapp_pages") / "choose_timezone.html").read_text(encoding="utf-8")
+    zones = sorted({"UTC"} | {
+        zone for zone in available_timezones()
+        if "/" in zone and not zone.startswith(("Etc/", "posix/", "right/"))
+    })
+    return template.replace("__TIMEZONES__", json.dumps(zones, ensure_ascii=False))
+
+
+async def timezone_page(_request: web.Request) -> web.Response:
+    return web.Response(text=_timezone_html(), content_type="text/html", headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    })
+
+
+def make_webapp() -> web.Application:
     app = web.Application()
-    app.router.add_get("/miniapp", page)
+    app.router.add_get("/miniapp/clock", page)
+    app.router.add_get("/miniapp/choose-timezone", timezone_page)
+    app.router.add_get("/miniapp", old_page_redirect)
+    app.router.add_get("/miniapp/", old_page_redirect)
+    return app
+
+
+async def old_page_redirect(_request: web.Request) -> web.Response:
+    raise web.HTTPFound("/miniapp/clock")
+
+
+async def start_webapp_server() -> web.AppRunner:
+    app = make_webapp()
     runner = web.AppRunner(app)
     await runner.setup()
     try:

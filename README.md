@@ -4,6 +4,13 @@ Telegram bot for tracking habits (do / don't) and one-off tasks with deadlines.
 The persistent chat keyboard contains Reminders, Today, Habits, Tasks,
 Categories, Settings, and Home. Open a section there; buttons attached to a
 message are for actions on that specific item or for confirming a choice.
+English, Persian, Arabic, Spanish, French, German, Turkish, Russian, and
+Portuguese are available under **Settings → Change language**. New users start
+in a supported Telegram language when available; existing accounts keep English
+until they choose another language. The bot adds the language column automatically
+on startup. Translation catalogs live in `app/locales/`. The main navigation and
+common screens are translated; text not yet translated in a language falls back
+to English.
 Open a habit or task from the menu and tap **Edit title** to rename it.
 The current title appears with a **Copy title** button; paste it into the chat
 box, change the wording, and send it back.
@@ -17,7 +24,7 @@ are recorded, and temporary Telegram delivery failures are retried after five
 minutes. On the first upgrade to this version, already-overdue task reminders
 from older versions are retired because their prior delivery status is unknown.
 Task deadlines and extra task reminders open a Telegram Mini App with the
-phone's date and time controls when `WEBAPP_URL` is configured. Habit and
+phone's date and time controls when `WEBAPP_BASE_URL` is configured. Habit and
 recurring reminders open its time-only control. The bot confirms the choice in
 the saved timezone before saving. Without an HTTPS URL, the in-chat calendar
 and time shortcuts remain available. Exact date and time entry also works.
@@ -55,13 +62,29 @@ without forwarding metadata. Commands and Home keep their normal behavior.
 
 ## Mini App setup
 
-Set `WEBAPP_URL` to a public HTTPS address ending in `/miniapp`, for example
-`https://bot.example.com/miniapp`. Telegram requires HTTPS for a Mini App.
-`run.py` serves this page on `WEBAPP_HOST:WEBAPP_PORT` (default
-`127.0.0.1:8080`); configure your HTTPS reverse proxy to forward `/miniapp`
-to that local address. Restart the bot after configuring the URL. No database
-migration is needed. The page sends the chosen date back through Telegram; the
-bot checks it against the user's saved timezone and asks for confirmation.
+Set `WEBAPP_BASE_URL=https://botfeature.thez.qzz.io` in `.env`. The bot serves
+`/miniapp/clock` for date and time and `/miniapp/choose-timezone` for a searchable
+timezone picker. Telegram requires public HTTPS. `run.py` serves both paths on
+`WEBAPP_HOST:WEBAPP_PORT` (default `127.0.0.1:8080`); forward `/miniapp/` on
+the new host to that local address in Nginx. For example, inside the new host's
+HTTPS server block:
+
+```nginx
+location = /miniapp {
+    return 302 /miniapp/clock;
+}
+
+location /miniapp/ {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Restart the bot after changing `.env`. The clock page sends the chosen date or
+time back through Telegram for confirmation. The timezone page saves a valid
+IANA timezone immediately and rebuilds that user's reminder schedules. The old
+`/miniapp` path redirects to `/miniapp/clock` during migration.
 
 ## Daily admin backup
 

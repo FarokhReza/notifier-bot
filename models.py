@@ -61,6 +61,7 @@ class User(Base):
     telegram_id = Column(BigInteger, primary_key=True)
     username    = Column(String(128), nullable=True)
     timezone    = Column(String(64), nullable=False, default="UTC")
+    language    = Column(String(8), nullable=False, default="en")
     created_at  = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     categories = relationship("Category", back_populates="user", cascade="all, delete-orphan")

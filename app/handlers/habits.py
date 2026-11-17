@@ -23,6 +23,7 @@ from app.ui.keyboards import (
 )
 from app.ui.time_choices import time_choices_kb
 from app.ui.miniapp_keyboard import picker_keyboard
+from app.i18n import tr
 from app.services.scheduler import (
     schedule_habit_reminder,
     habit_checkin_keyboard,
@@ -286,7 +287,7 @@ async def habit_edit_reminder_time_save(msg: Message, state: FSMContext):
 async def habit_new(cb: CallbackQuery, state: FSMContext):
     await state.set_state(HabitCreateStates.name)
     await cb.message.answer(
-        "What's the habit? (e.g. 'Read 10 pages', 'No porn')",
+        tr("habit.ask_name"),
         reply_markup=cancel_kb(),
     )
     await cb.answer()
@@ -297,7 +298,7 @@ async def habit_name(msg: Message, state: FSMContext):
     await state.update_data(name=msg.text.strip()[:120])
     await state.set_state(HabitCreateStates.kind)
     await msg.answer(
-        "Habit to <b>build</b> or vice to <b>avoid</b>?",
+        tr("habit.ask_kind"),
         parse_mode="HTML",
         reply_markup=habit_kind_kb(),
     )
@@ -317,7 +318,7 @@ async def habit_kind(cb: CallbackQuery, state: FSMContext):
         return
 
     await state.set_state(HabitCreateStates.frequency)
-    await cb.message.edit_text("How often?", reply_markup=habit_frequency_kb())
+    await cb.message.edit_text(tr("reminders.how_often"), reply_markup=habit_frequency_kb())
     await cb.answer()
 
 
@@ -335,7 +336,7 @@ async def habit_freq(cb: CallbackQuery, state: FSMContext):
     await state.update_data(frequency=HabitFrequency.WEEKLY_QUOTA.value)
     await state.set_state(HabitCreateStates.quota)
     await cb.message.edit_text(
-        "How many times per week? (1–7)",
+        tr("habit.ask_quota"),
         reply_markup=cancel_kb(),
     )
     await cb.answer()
@@ -347,19 +348,19 @@ async def habit_quota(msg: Message, state: FSMContext):
         n = int(msg.text.strip())
         assert 1 <= n <= 7
     except (ValueError, AssertionError):
-        await msg.answer("Send a number between 1 and 7.")
+        await msg.answer(tr("habit.invalid_quota"))
         return
 
     await state.update_data(target_per_period=n)
     await state.set_state(HabitCreateStates.category)
     kb = await category_picker_kb(msg.from_user.id, "habit_cat")
-    await msg.answer("Pick a category (or skip):", reply_markup=kb)
+    await msg.answer(tr("category.pick"), reply_markup=kb)
 
 
 async def _ask_category(cb: CallbackQuery, state: FSMContext):
     await state.set_state(HabitCreateStates.category)
     kb = await category_picker_kb(cb.from_user.id, "habit_cat")
-    await cb.message.edit_text("Pick a category (or skip):", reply_markup=kb)
+    await cb.message.edit_text(tr("category.pick"), reply_markup=kb)
     await cb.answer()
 
 
@@ -390,11 +391,11 @@ async def _save(cb: CallbackQuery, state: FSMContext):
         hid = h.id
 
     await cb.message.edit_text(
-        f"✅ Habit <b>{escape(data['name'])}</b> created.",
+        tr("habit.created", name=escape(data['name'])),
         parse_mode="HTML",
     )
     await cb.message.answer(
-        "Set a reminder time? Open the picker or send HH:MM. Tap Home to skip.",
+        tr("habit.ask_reminder"),
         reply_markup=(picker_keyboard((await get_user_tz(cb.from_user.id)).key, mode="time")
                       if cb.message.chat.type == "private" else None)
         or time_choices_kb("habit_time"),
@@ -427,7 +428,7 @@ async def habit_reminder_time(msg: Message, state: FSMContext):
         return
     await state.clear()
     await msg.answer(
-        f"🔔 Reminder set for <b>{t.strftime('%H:%M')}</b>.",
+        tr("habit.reminder_saved", time=t.strftime('%H:%M')),
         parse_mode="HTML",
         reply_markup=home_nav_kb(),
     )

@@ -16,15 +16,18 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
         values.update(overrides)
         return SimpleNamespace(**values)
 
-    def database(self, reminders=None, reminder=None):
+    def database(self, reminders=None, reminder=None, language='en'):
         result = MagicMock()
         result.scalars.return_value.all.return_value = reminders or []
         result.scalar_one_or_none.return_value = reminder
         timezone_result = MagicMock()
         timezone_result.scalar_one_or_none.return_value = 'UTC'
+        language_result = MagicMock()
+        language_result.scalar_one_or_none.return_value = language
         db = AsyncMock()
         db.execute.side_effect = lambda stmt: (
-            timezone_result if 'users.timezone' in str(stmt) else result
+            timezone_result if 'users.timezone' in str(stmt) else
+            language_result if 'users.language' in str(stmt) else result
         )
         factory = MagicMock()
         factory.return_value.__aenter__ = AsyncMock(return_value=db)
@@ -126,7 +129,9 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
         second.scalar_one_or_none.return_value = task
         factory = self.database()
         db = factory.return_value.__aenter__.return_value
-        db.execute.side_effect = [first, second]
+        language = MagicMock()
+        language.scalar_one_or_none.return_value = 'en'
+        db.execute.side_effect = [first, second, language]
         now = datetime(2026, 11, 17, 8, tzinfo=timezone.utc)
         with patch.object(service, 'AsyncSessionLocal', factory), \
              patch.object(service, 'utcnow', return_value=now), \
@@ -147,7 +152,9 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
         second.scalar_one_or_none.return_value = task
         factory = self.database()
         db = factory.return_value.__aenter__.return_value
-        db.execute.side_effect = [first, second]
+        language = MagicMock()
+        language.scalar_one_or_none.return_value = 'en'
+        db.execute.side_effect = [first, second, language]
         now = datetime(2026, 11, 17, 8, tzinfo=timezone.utc)
         with patch.object(service, 'AsyncSessionLocal', factory), \
              patch.object(service, 'utcnow', return_value=now), \
@@ -196,7 +203,7 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
         rem = self.reminder(id=26, habit_id=8, message=None, time_of_day=time(9))
         habit = SimpleNamespace(id=8, name='Read 10 pages', kind=service.HabitKind.DO)
         results = []
-        for value in (rem, habit, None, rem):
+        for value in (rem, 'en', habit, None, rem):
             result = MagicMock()
             result.scalar_one_or_none.return_value = value
             results.append(result)
@@ -226,6 +233,17 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
             await service.fire_standalone_reminder(rem.id)
         send.assert_awaited_once()
         factory.return_value.__aenter__.return_value.commit.assert_awaited_once()
+
+    async def test_persian_user_receives_persian_navigation(self):
+        rem = self.reminder()
+        now = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
+        with patch.object(service, 'AsyncSessionLocal', self.database(reminder=rem, language='fa')), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service.bot, 'send_message', AsyncMock()) as send:
+            await service.fire_standalone_reminder(rem.id)
+        keyboard = send.call_args.kwargs['reply_markup']
+        labels = {button.text for row in keyboard.keyboard for button in row}
+        self.assertIn('🏠 خانه', labels)
 
     async def test_failed_standalone_send_can_retry_today(self):
         rem = self.reminder()

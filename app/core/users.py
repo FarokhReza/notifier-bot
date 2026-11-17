@@ -1,6 +1,7 @@
 from sqlalchemy import select
 from database import AsyncSessionLocal
 from models import User
+from app.i18n import normalize_language
 
 
 async def get_or_create_user(tg_user) -> tuple[User, bool]:
@@ -16,6 +17,7 @@ async def get_or_create_user(tg_user) -> tuple[User, bool]:
                 telegram_id=tg_user.id,
                 username=tg_user.username,
                 timezone="UTC",
+                language=normalize_language(getattr(tg_user, "language_code", None)),
             )
             db.add(user)
             await db.commit()

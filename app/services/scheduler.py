@@ -14,6 +14,7 @@ from database import AsyncSessionLocal
 from models import Habit, HabitKind, HabitLog, Reminder, Task, TaskStatus, User
 from app.bot import bot, scheduler
 from app.ui.keyboards import home_nav_kb
+from app.i18n import language_for_user, normalize_language, tr
 
 log = logging.getLogger("scheduler")
 LATER_PREFIX = "habit_later:"
@@ -48,13 +49,13 @@ def _later_run_at(day: date, tz: ZoneInfo) -> datetime:
 
 
 def habit_checkin_keyboard(
-    habit_id: int, kind: HabitKind, day: date, *, allow_later: bool
+    habit_id: int, kind: HabitKind, day: date, *, allow_later: bool, lang: str | None = None
 ) -> InlineKeyboardMarkup:
     token = f"habit_ping:{habit_id}:{day:%Y%m%d}"
     if kind == HabitKind.DONT:
-        yes_label, no_label = "🟢 Clean", "🔴 Failed"
+        yes_label, no_label = tr("today.clean_button", lang=lang), tr("today.failed_button", lang=lang)
     else:
-        yes_label, no_label = "✅ Done", "❌ Missed"
+        yes_label, no_label = tr("today.done_button", lang=lang), tr("today.missed_button", lang=lang)
 
     rows = [[
         InlineKeyboardButton(text=yes_label, callback_data=f"{token}:done"),
@@ -62,9 +63,9 @@ def habit_checkin_keyboard(
     ]]
     if allow_later:
         rows.append([InlineKeyboardButton(
-            text="🕒 Later (23:55)", callback_data=f"{token}:later"
+            text=tr("habit.later", lang=lang), callback_data=f"{token}:later"
         )])
-    rows.append([InlineKeyboardButton(text="🏠 Home", callback_data="menu:root")])
+    rows.append([InlineKeyboardButton(text=tr("nav.home", lang=lang), callback_data="menu:root")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -123,6 +124,9 @@ async def fire_habit_reminder(reminder_id: int, user_id: int, habit_id: int) -> 
         if rem is None or not _recurring_due_today(rem, local_now):
             return
         day = local_now.date()
+        lang = normalize_language((await db.execute(select(User.language).where(
+            User.telegram_id == user_id
+        ))).scalar_one_or_none())
         habit = (await db.execute(select(Habit).where(
             Habit.id == habit_id, Habit.user_id == user_id, Habit.is_active.is_(True)
         ))).scalar_one_or_none()
@@ -139,9 +143,9 @@ async def fire_habit_reminder(reminder_id: int, user_id: int, habit_id: int) -> 
         try:
             await bot.send_message(
                 user_id,
-                f"⏰ <b>{tag} {escape(habit.name)}</b>\nHow did it go today?",
+                tr("habit.prompt", lang=lang, tag=tag, name=escape(habit.name)),
                 parse_mode="HTML",
-                reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=can_defer),
+                reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=can_defer, lang=lang),
             )
         except Exception as exc:
             log.warning("habit reminder %s failed for %s: %s", reminder_id, user_id, exc)
@@ -169,13 +173,16 @@ async def fire_task_reminder(reminder_id: int) -> None:
             rem.is_active = False
             await db.commit()
             return
-        label = "Delayed task reminder" if rem.fire_at and utcnow() - rem.fire_at > timedelta(minutes=5) else "Task reminder"
+        lang = normalize_language((await db.execute(select(User.language).where(
+            User.telegram_id == rem.user_id
+        ))).scalar_one_or_none())
+        label = tr("task.delayed_reminder" if rem.fire_at and utcnow() - rem.fire_at > timedelta(minutes=5) else "task.reminder", lang=lang)
         try:
             await bot.send_message(
                 rem.user_id,
                 f"⏳ <b>{label}:</b> {escape(task.title)}",
                 parse_mode="HTML",
-                reply_markup=home_nav_kb(),
+                reply_markup=home_nav_kb(lang),
             )
         except Exception as exc:
             log.warning("task reminder %s failed for %s: %s", reminder_id, rem.user_id, exc)
@@ -294,12 +301,12 @@ async def fire_later_habit_reminder(reminder_id: int) -> None:
     if not habit or logged is not None:
         return
     try:
+        lang = await language_for_user(user_id)
         await bot.send_message(
             user_id,
-            f"🌙 <b>Last check-in for {day:%d %b}</b>\n"
-            f"{escape(habit.name)}\nIt's 23:55 — how did it go?",
+            tr("habit.followup", lang=lang, day=day.isoformat(), name=escape(habit.name)),
             parse_mode="HTML",
-            reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=False),
+            reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=False, lang=lang),
         )
     except Exception as exc:
         log.warning("23:55 follow-up failed for %s: %s", user_id, exc)
@@ -332,6 +339,9 @@ async def fire_standalone_reminder(reminder_id: int) -> None:
         tz_name = (await db.execute(select(User.timezone).where(
             User.telegram_id == rem.user_id
         ))).scalar_one_or_none() or "UTC"
+        lang = normalize_language((await db.execute(select(User.language).where(
+            User.telegram_id == rem.user_id
+        ))).scalar_one_or_none())
         tz = _safe_zone(tz_name)
         local_now = utcnow().astimezone(tz)
         if not _recurring_due_today(rem, local_now):
@@ -339,7 +349,7 @@ async def fire_standalone_reminder(reminder_id: int) -> None:
         try:
             await bot.send_message(
                 rem.user_id, f"🔔 {rem.message}", parse_mode=None,
-                reply_markup=home_nav_kb(),
+                reply_markup=home_nav_kb(lang),
             )
         except Exception as exc:
             log.warning("standalone reminder %s failed: %s", reminder_id, exc)

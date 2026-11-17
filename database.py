@@ -37,6 +37,15 @@ async def init_db() -> None:
     """Create tables if they don't exist. Safe to run repeatedly."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        has_language_column = await conn.scalar(text(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'users' "
+            "AND column_name = 'language')"
+        ))
+        if not has_language_column:
+            await conn.execute(text(
+                "ALTER TABLE users ADD COLUMN language VARCHAR(8) NOT NULL DEFAULT 'en'"
+            ))
         # create_all does not add columns to an existing table. On upgrade,
         # retire already-due legacy task reminders: older code never recorded
         # successful sends, so replaying them could produce duplicates.

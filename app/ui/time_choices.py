@@ -3,17 +3,18 @@ import calendar
 from datetime import date, datetime, timedelta
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from app.i18n import tr
 
 
-TIMES = (("🌅 Morning", "09:00"), ("☀️ Afternoon", "14:00"), ("🌙 Evening", "20:00"))
+TIMES = (("morning", "09:00"), ("afternoon", "14:00"), ("evening", "20:00"))
 
 
 def time_choices_kb(prefix: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=label + f" ({value})", callback_data=f"{prefix}:{value}")]
+        [InlineKeyboardButton(text=tr(f"picker.{label}") + f" ({value})", callback_data=f"{prefix}:{value}")]
         for label, value in TIMES
-    ] + [[InlineKeyboardButton(text="⌨️ Enter another time", callback_data=f"{prefix}:manual")],
-         [InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")]])
+    ] + [[InlineKeyboardButton(text=tr("picker.enter_time"), callback_data=f"{prefix}:manual")],
+         [InlineKeyboardButton(text=tr("cancel"), callback_data="flow:cancel")]])
 
 
 def task_date_kb(prefix: str, now: datetime, *, due_at=None, year: int | None = None) -> InlineKeyboardMarkup:
@@ -32,18 +33,18 @@ def task_date_kb(prefix: str, now: datetime, *, due_at=None, year: int | None = 
         rows.append(row)
     navigation = []
     if shown_year > now.year:
-        navigation.append(InlineKeyboardButton(text="⬅️ Previous year", callback_data=f"{prefix}:year:{shown_year-1}"))
+        navigation.append(InlineKeyboardButton(text=tr("picker.previous_year"), callback_data=f"{prefix}:year:{shown_year-1}"))
     if shown_year < now.year + 10:
-        navigation.append(InlineKeyboardButton(text="Next year ➡️", callback_data=f"{prefix}:year:{shown_year+1}"))
+        navigation.append(InlineKeyboardButton(text=tr("picker.next_year"), callback_data=f"{prefix}:year:{shown_year+1}"))
     if navigation:
         rows.append(navigation)
     if due_at is not None:
-        rows.append([InlineKeyboardButton(text="📌 1 day before due", callback_data=f"{prefix}:before")])
+        rows.append([InlineKeyboardButton(text=tr("picker.before_due"), callback_data=f"{prefix}:before")])
     if prefix.endswith(":due"):
-        rows.append([InlineKeyboardButton(text="⏭ No deadline", callback_data="task_due:none")])
+        rows.append([InlineKeyboardButton(text=tr("picker.no_deadline"), callback_data="task_due:none")])
     rows += [
-        [InlineKeyboardButton(text="⌨️ Enter full date and time", callback_data=f"{prefix}:manual")],
-        [InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")],
+        [InlineKeyboardButton(text=tr("picker.enter_datetime"), callback_data=f"{prefix}:manual")],
+        [InlineKeyboardButton(text=tr("cancel"), callback_data="flow:cancel")],
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -68,10 +69,10 @@ def task_day_kb(prefix: str, now: datetime, year: int, month: int) -> InlineKeyb
     navigation = []
     if (previous.year, previous.month) >= (now.year, now.month):
         navigation.append(InlineKeyboardButton(text="⬅️", callback_data=f"{prefix}:month:{previous:%Y-%m}"))
-    navigation.append(InlineKeyboardButton(text="Months", callback_data=f"{prefix}:year:{year}"))
+    navigation.append(InlineKeyboardButton(text=tr("picker.months"), callback_data=f"{prefix}:year:{year}"))
     if (following.year, following.month) <= (now.year + 10, 12):
         navigation.append(InlineKeyboardButton(text="➡️", callback_data=f"{prefix}:month:{following:%Y-%m}"))
     rows.append(navigation)
-    rows.append([InlineKeyboardButton(text="⌨️ Enter full date and time", callback_data=f"{prefix}:manual")])
-    rows.append([InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")])
+    rows.append([InlineKeyboardButton(text=tr("picker.enter_datetime"), callback_data=f"{prefix}:manual")])
+    rows.append([InlineKeyboardButton(text=tr("cancel"), callback_data="flow:cancel")])
     return InlineKeyboardMarkup(inline_keyboard=rows)

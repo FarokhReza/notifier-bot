@@ -17,6 +17,7 @@ from app.services.scheduler import schedule_standalone_reminder
 from app.ui.keyboards import cancel_kb, category_picker_kb, habit_kind_kb, home_nav_kb
 from app.ui.time_choices import time_choices_kb
 from app.ui.miniapp_keyboard import picker_keyboard
+from app.i18n import set_language, tr
 from database import AsyncSessionLocal
 from models import Reminder
 from states import ForwardCaptureStates, HabitCreateStates, ReminderStates, TaskCreateStates
@@ -45,22 +46,23 @@ async def build_reminders_view(user_id: int):
             standalone_query(user_id).order_by(Reminder.created_at, Reminder.id)
         )).scalars().all()
     tz = await get_user_tz(user_id)
-    text = f"🔔 Your reminders\nTimes are in {tz.key}.\n\n"
-    text += "Choose a reminder to view or edit." if reminders else "No reminders yet. Save a quote or anything you want to remember."
-    text += "\nTip: send or forward a text message here to turn it into a reminder."
-    rows = [[InlineKeyboardButton(text="➕ New reminder", callback_data="reminder:new")]]
+    text = f"{tr('reminders.title')}\n{tr('reminders.timezone', timezone=tz.key)}\n\n"
+    text += tr("reminders.choose") if reminders else tr("reminders.empty")
+    text += "\n" + tr("reminders.tip")
+    rows = [[InlineKeyboardButton(text=tr("reminders.new"), callback_data="reminder:new")]]
     rows += [[InlineKeyboardButton(
         text=f"{'🔔' if rem.is_active else '⏸'} {rem.time_of_day:%H:%M} · {(rem.message or '')[:40]}",
         callback_data=f"reminder:open:{rem.id}",
     )] for rem in reminders]
-    rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="menu:root")])
+    rows.append([InlineKeyboardButton(text=tr("back"), callback_data="menu:root")])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 @router.message(Command("reminders"))
 async def reminders_command(msg: Message, state: FSMContext):
     await state.clear()
-    await get_or_create_user(msg.from_user)
+    user, _ = await get_or_create_user(msg.from_user)
+    set_language(user.language)
     text, kb = await build_reminders_view(msg.from_user.id)
     await msg.answer(text, reply_markup=kb)
 
@@ -76,9 +78,10 @@ async def reminders_menu(cb: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "reminder:new")
 async def reminder_new(cb: CallbackQuery, state: FSMContext):
     await state.clear()
-    await get_or_create_user(cb.from_user)
+    user, _ = await get_or_create_user(cb.from_user)
+    set_language(user.language)
     await state.set_state(ReminderStates.text)
-    await cb.message.answer("What would you like me to remind you of? Send or forward a quote or message (up to 3000 characters).", reply_markup=cancel_kb())
+    await cb.message.answer(tr("reminders.ask_text"), reply_markup=cancel_kb())
     await cb.answer()
 
 
@@ -86,17 +89,17 @@ async def reminder_new(cb: CallbackQuery, state: FSMContext):
 async def reminder_text(msg: Message, state: FSMContext):
     text = (msg.text or msg.caption or "").strip()
     if not text or len(text) > 3000:
-        await msg.answer("Please send text between 1 and 3000 characters.", reply_markup=cancel_kb())
+        await msg.answer(tr("reminders.invalid_text"), reply_markup=cancel_kb())
         return
     await state.update_data(message=text)
     await state.set_state(ReminderStates.frequency)
-    await msg.answer("How often?", reply_markup=frequency_kb())
+    await msg.answer(tr("reminders.how_often"), reply_markup=frequency_kb())
 
 
 def frequency_kb() -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=label, callback_data=f"reminder_freq:{key}")]
+    rows = [[InlineKeyboardButton(text=tr(f"reminders.freq.{key}"), callback_data=f"reminder_freq:{key}")]
             for key, (label, _) in FREQUENCIES.items()]
-    rows.append([InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")])
+    rows.append([InlineKeyboardButton(text=tr("cancel"), callback_data="flow:cancel")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -108,35 +111,30 @@ async def forward_to_reminder(msg: Message, state: FSMContext):
         await reminder_text(msg, state)
         return
     if current not in (None, ReminderStates.text.state):
-        await msg.answer(
-            "Please finish your current setup first, or tap Home to cancel it, "
-            "then forward this message again."
-        )
+        await msg.answer(tr("forward.in_progress"))
         return
     text = (msg.text or msg.caption or "").strip()
     if not text:
-        await msg.answer(
-            "I can save forwarded text or a media caption as a reminder. "
-            "This message has no text; please send a written reminder instead."
-        )
+        await msg.answer(tr("forward.no_text"))
         return
     if len(text) > 3000:
-        await msg.answer("This message is too long. Please send a shorter version (up to 3000 characters).")
+        await msg.answer(tr("forward.too_long"))
         return
-    await get_or_create_user(msg.from_user)
+    user, _ = await get_or_create_user(msg.from_user)
+    set_language(user.language)
     await state.clear()
     await state.update_data(captured_text=text)
     await state.set_state(ForwardCaptureStates.choice)
     if msg.caption and not msg.text:
-        await msg.answer("I'll use the caption. The attached media won't be included.")
+        await msg.answer(tr("forward.caption"))
     await msg.answer(
-        f"How should I save this?\n\n{escape(text[:250])}{'…' if len(text) > 250 else ''}",
+        f"{tr('forward.choose')}\n\n{escape(text[:250])}{'…' if len(text) > 250 else ''}",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🗂 Task", callback_data="capture:task")],
-            [InlineKeyboardButton(text="📋 Habit", callback_data="capture:habit")],
-            [InlineKeyboardButton(text="🔔 Just a reminder", callback_data="capture:reminder")],
-            [InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")],
+            [InlineKeyboardButton(text=tr("forward.task"), callback_data="capture:task")],
+            [InlineKeyboardButton(text=tr("forward.habit"), callback_data="capture:habit")],
+            [InlineKeyboardButton(text=tr("forward.reminder"), callback_data="capture:reminder")],
+            [InlineKeyboardButton(text=tr("cancel"), callback_data="flow:cancel")],
         ]),
     )
 
@@ -147,14 +145,14 @@ async def choose_captured_type(cb: CallbackQuery, state: FSMContext):
     text = data.get("captured_text")
     if not text:
         await state.clear()
-        await cb.answer("This message expired. Please forward it again.", show_alert=True)
+        await cb.answer(tr("forward.expired"), show_alert=True)
         return
     choice = cb.data.split(":", 1)[1]
     if choice == "reminder":
         await state.clear()
         await state.update_data(message=text)
         await state.set_state(ReminderStates.frequency)
-        await cb.message.edit_text("How often?", reply_markup=frequency_kb())
+        await cb.message.edit_text(tr("reminders.how_often"), reply_markup=frequency_kb())
     elif choice == "task":
         title = text.splitlines()[0][:200]
         await state.clear()
@@ -162,7 +160,7 @@ async def choose_captured_type(cb: CallbackQuery, state: FSMContext):
         await state.set_state(TaskCreateStates.category)
         kb = await category_picker_kb(cb.from_user.id, "task_cat")
         await cb.message.edit_text(
-            f"Task: {escape(title)}\nChoose a category (or skip):",
+            tr("forward.task_prompt", title=escape(title)),
             parse_mode="HTML", reply_markup=kb,
         )
     elif choice == "habit":
@@ -171,7 +169,7 @@ async def choose_captured_type(cb: CallbackQuery, state: FSMContext):
         await state.update_data(name=name, forwarded_text=text)
         await state.set_state(HabitCreateStates.kind)
         await cb.message.edit_text(
-            f"Habit: {escape(name)}\nDo you want to build or avoid it?",
+            tr("forward.habit_prompt", name=escape(name)),
             parse_mode="HTML", reply_markup=habit_kind_kb(),
         )
     else:
@@ -204,11 +202,11 @@ async def reminder_frequency(cb: CallbackQuery, state: FSMContext):
     tz = await get_user_tz(cb.from_user.id)
     picker = picker_keyboard(tz.key, mode="time") if cb.message.chat.type == "private" else None
     if picker:
-        await cb.message.edit_text(f"Choose a time in {tz.key}, or type HH:MM here.", reply_markup=cancel_kb())
-        await cb.message.answer("Tap to open the time picker:", reply_markup=picker)
+        await cb.message.edit_text(tr("reminders.choose_time", timezone=tz.key), reply_markup=cancel_kb())
+        await cb.message.answer(tr("reminders.open_picker"), reply_markup=picker)
     else:
         await cb.message.edit_text(
-            f"Choose a time in {tz.key}, or enter HH:MM:",
+            tr("reminders.choose_time", timezone=tz.key),
             reply_markup=time_choices_kb("reminder_time"),
         )
     await cb.answer()
@@ -240,7 +238,7 @@ async def reminder_time_choice(cb: CallbackQuery, state: FSMContext):
     await state.update_data(selected_time=choice)
     tz = await get_user_tz(cb.from_user.id)
     await cb.message.edit_text(
-        f"Confirm reminder at {choice} ({tz.key})?",
+        tr("reminders.confirm_time", time=choice, timezone=tz.key),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="✅ Save", callback_data="reminder_time:confirm")],
             [InlineKeyboardButton(text="⬅️ Choose another time", callback_data="reminder_time:back")],
@@ -278,7 +276,7 @@ async def reminder_time(msg: Message, state: FSMContext):
         await schedule_standalone_reminder(rem)
     await state.clear()
     text, kb = await build_reminders_view(msg.from_user.id)
-    await msg.answer(f"✅ Reminder saved for {value}.", reply_markup=home_nav_kb())
+    await msg.answer(tr("reminders.saved", time=value), reply_markup=home_nav_kb())
     await msg.answer(text, reply_markup=kb)
 
 
@@ -291,17 +289,17 @@ async def reminder_open(cb: CallbackQuery):
     if rem is None:
         await cb.answer("Reminder not found.", show_alert=True)
         return
-    label = next((label for label, days in FREQUENCIES.values() if days == rem.days_of_week), rem.days_of_week)
+    label = next((tr(f"reminders.freq.{key}") for key, (_, days) in FREQUENCIES.items() if days == rem.days_of_week), rem.days_of_week)
     tz = await get_user_tz(cb.from_user.id)
     rows = [
-        [InlineKeyboardButton(text="⏸ Pause" if rem.is_active else "▶️ Resume", callback_data=f"reminder:toggle:{rem.id}")],
-        [InlineKeyboardButton(text="✏️ Edit text and schedule", callback_data=f"reminder:edit:{rem.id}")],
-        [InlineKeyboardButton(text="🗑 Delete", callback_data=f"reminder:delete:{rem.id}")],
-        [InlineKeyboardButton(text="⬅️ Back", callback_data="menu:reminders")],
+        [InlineKeyboardButton(text=tr("reminders.pause" if rem.is_active else "reminders.resume"), callback_data=f"reminder:toggle:{rem.id}")],
+        [InlineKeyboardButton(text=tr("reminders.edit"), callback_data=f"reminder:edit:{rem.id}")],
+        [InlineKeyboardButton(text=tr("delete"), callback_data=f"reminder:delete:{rem.id}")],
+        [InlineKeyboardButton(text=tr("back"), callback_data="menu:reminders")],
     ]
     await cb.message.edit_text(
-        f"🔔 {escape(rem.message or '')}\n\n{escape(label)} at {rem.time_of_day:%H:%M} ({escape(tz.key)})\n"
-        f"Status: {'Active' if rem.is_active else 'Paused'}",
+        f"🔔 {escape(rem.message or '')}\n\n{escape(label)} {tr('reminders.at')} {rem.time_of_day:%H:%M} ({escape(tz.key)})\n"
+        f"{tr('reminders.status')}: {tr('reminders.active' if rem.is_active else 'reminders.paused')}",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
     await cb.answer()
@@ -337,7 +335,7 @@ async def reminder_edit(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     await state.update_data(reminder_id=rem.id)
     await state.set_state(ReminderStates.text)
-    await cb.message.answer("Send the reminder text, then choose its new schedule.", reply_markup=cancel_kb())
+    await cb.message.answer(tr("reminders.edit_prompt"), reply_markup=cancel_kb())
     await cb.answer()
 
 

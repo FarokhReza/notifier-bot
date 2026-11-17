@@ -16,6 +16,7 @@ from app.core.time import get_user_tz, utcnow
 from app.ui.keyboards import cancel_kb, category_picker_kb, home_nav_kb
 from app.ui.time_choices import task_date_kb, task_day_kb, time_choices_kb
 from app.ui.miniapp_keyboard import picker_keyboard
+from app.i18n import tr
 from app.services.scheduler import schedule_task_reminder
 from app.bot import scheduler
 from app.handlers._views import build_tasks_view
@@ -33,13 +34,13 @@ async def prompt_task_datetime(cb: CallbackQuery, mode: str, tz, *, due_at=None)
         rows = [[InlineKeyboardButton(text="⏭ No deadline", callback_data="task_due:none")]] if mode == "due" else []
         rows.append([InlineKeyboardButton(text="❌ Cancel", callback_data="flow:cancel")])
         await cb.message.edit_text(
-            "Choose a date and time in the Mini App, or type YYYY-MM-DD HH:MM here.",
+            tr("task.ask_datetime"),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         )
-        await cb.message.answer("Tap to open the date and time picker:", reply_markup=picker)
+        await cb.message.answer(tr("task.open_picker"), reply_markup=picker)
     else:
         await cb.message.edit_text(
-            f"Choose a month, then a day and time ({tz.key}):",
+            tr("task.ask_calendar", timezone=tz.key),
             reply_markup=task_date_kb(f"task_pick:{mode}", datetime.now(tz), due_at=due_at),
         )
 
@@ -295,7 +296,7 @@ async def task_delete(cb: CallbackQuery):
 @router.callback_query(F.data == "task:new")
 async def task_new(cb: CallbackQuery, state: FSMContext):
     await state.set_state(TaskCreateStates.title)
-    await cb.message.answer("Task title?", reply_markup=cancel_kb())
+    await cb.message.answer(tr("task.ask_title"), reply_markup=cancel_kb())
     await cb.answer()
 
 
@@ -304,7 +305,7 @@ async def task_title(msg: Message, state: FSMContext):
     await state.update_data(title=msg.text.strip()[:200])
     await state.set_state(TaskCreateStates.category)
     kb = await category_picker_kb(msg.from_user.id, "task_cat")
-    await msg.answer("Category?", reply_markup=kb)
+    await msg.answer(tr("task.ask_category"), reply_markup=kb)
 
 
 @router.callback_query(TaskCreateStates.category, F.data.startswith("task_cat:"))
@@ -506,7 +507,7 @@ async def _save_task(source, state: FSMContext, due):
                 schedule_task_reminder(rem.id, user_id, tid, fire)
 
     await state.clear()
-    text = f"✅ Task <b>{escape(data['title'])}</b> saved."
+    text = tr("task.saved", title=escape(data['title']))
     if due:
         text += f"\nDue: {due.astimezone(await get_user_tz(user_id)).strftime('%a %d %b %H:%M')}"
 

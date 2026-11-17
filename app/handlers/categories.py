@@ -8,6 +8,7 @@ from database import AsyncSessionLocal
 from models import Category
 from states import CategoryCreateStates
 from app.ui.keyboards import home_nav_kb, cancel_kb
+from app.i18n import tr
 
 router = Router(name="categories")
 
@@ -20,17 +21,17 @@ async def build_categories_view(user_id: int):
             .order_by(Category.is_global.desc(), Category.sort_order, Category.name)
         )).scalars().all()
 
-    lines = ["<b>Categories</b>\n"]
+    lines = [f"<b>{tr('categories.title')}</b>\n"]
     for c in cats:
-        scope = "🌍 global" if c.is_global else "🔒 private"
+        scope = f"🌍 {tr('categories.global')}" if c.is_global else f"🔒 {tr('categories.private')}"
         lines.append(f"{escape(c.emoji or '')} <b>{escape(c.name)}</b> — {scope}")
 
-    kb_rows = [[InlineKeyboardButton(text="➕ New private category", callback_data="cat:new")]]
+    kb_rows = [[InlineKeyboardButton(text=tr("categories.new"), callback_data="cat:new")]]
     for c in cats:
         if not c.is_global:
             kb_rows.append([InlineKeyboardButton(
                 text=f"🗑 {c.name}", callback_data=f"cat:delete:{c.id}")])
-    kb_rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="menu:root")])
+    kb_rows.append([InlineKeyboardButton(text=tr("back"), callback_data="menu:root")])
 
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb_rows)
 

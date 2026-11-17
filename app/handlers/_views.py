@@ -16,6 +16,7 @@ from models import (
     HabitKind, HabitFrequency, LogStatus, TaskStatus,
 )
 from app.core.time import get_user_tz
+from app.i18n import current_language, tr
 
 
 async def build_today_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
@@ -39,42 +40,43 @@ async def build_today_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
 
     if not habits:
         return (
-            "No habits yet. Add one from 📋 Habits.",
+            tr("today.empty"),
             InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="📋 Habits", callback_data="menu:habits")],
-                [InlineKeyboardButton(text="⬅️ Back",   callback_data="menu:root")],
+                [InlineKeyboardButton(text=tr("nav.habits"), callback_data="menu:habits")],
+                [InlineKeyboardButton(text=tr("back"), callback_data="menu:root")],
             ]),
         )
 
-    lines = [f"<b>Today — {today.strftime('%a %d %b')}</b>\n"]
+    shown_day = today.isoformat() if current_language() == "fa" else today.strftime('%a %d %b')
+    lines = [f"<b>{tr('today.title', day=shown_day)}</b>\n"]
     rows: list[list[InlineKeyboardButton]] = []
 
     for h in habits:
         log = logs.get(h.id)
         if log is None:
-            icon, label = "⬜", "not logged"
+            icon, label = "⬜", tr("today.not_logged")
         elif log.status == LogStatus.DONE:
-            icon, label = "✅", "done"
+            icon, label = "✅", tr("today.done")
         elif log.status == LogStatus.MISSED:
-            icon, label = "❌", "missed"
+            icon, label = "❌", tr("today.missed")
         else:
-            icon, label = "➖", "skipped"
+            icon, label = "➖", tr("today.skipped")
 
         tag = "🚫" if h.kind == HabitKind.DONT else ""
         lines.append(f"{icon} {tag} <b>{escape(h.name)}</b> — {label}")
 
         if h.kind == HabitKind.DO:
             rows.append([
-                InlineKeyboardButton(text="✅ Done",   callback_data=f"log:{h.id}:done"),
-                InlineKeyboardButton(text="❌ Missed", callback_data=f"log:{h.id}:missed"),
+                InlineKeyboardButton(text=tr("today.done_button"), callback_data=f"log:{h.id}:done"),
+                InlineKeyboardButton(text=tr("today.missed_button"), callback_data=f"log:{h.id}:missed"),
             ])
         else:
             rows.append([
-                InlineKeyboardButton(text="🟢 Clean",  callback_data=f"log:{h.id}:done"),
-                InlineKeyboardButton(text="🔴 Failed", callback_data=f"log:{h.id}:missed"),
+                InlineKeyboardButton(text=tr("today.clean_button"), callback_data=f"log:{h.id}:done"),
+                InlineKeyboardButton(text=tr("today.failed_button"), callback_data=f"log:{h.id}:missed"),
             ])
 
-    rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="menu:root")])
+    rows.append([InlineKeyboardButton(text=tr("back"), callback_data="menu:root")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -88,24 +90,24 @@ async def build_habits_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
         )).all()
 
     if not rows:
-        text = "You have no habits yet."
+        text = tr("habits.empty")
     else:
-        lines = ["<b>Your habits</b>\n"]
+        lines = [f"<b>{tr('habits.title')}</b>\n"]
         for h, c in rows:
             tag = "🚫" if h.kind == HabitKind.DONT else "✅"
             cat = f" · {escape(c.emoji or '')}{escape(c.name)}" if c else ""
-            freq = ("daily" if h.frequency == HabitFrequency.DAILY
-                    else f"{h.target_per_period}×/week")
+            freq = (tr("habits.daily") if h.frequency == HabitFrequency.DAILY
+                    else tr("habits.weekly", target=h.target_per_period))
             lines.append(f"{tag} <b>{escape(h.name)}</b>{cat} — <i>{freq}</i>")
         text = "\n".join(lines)
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➕ New habit", callback_data="habit:new")],
+        [InlineKeyboardButton(text=tr("habits.new"), callback_data="habit:new")],
         *[[InlineKeyboardButton(
             text=f"⚙️ {h.name[:40]}",
             callback_data=f"habit:open:{h.id}",
         )] for h, _ in rows],
-        [InlineKeyboardButton(text="⬅️ Back", callback_data="menu:root")],
+        [InlineKeyboardButton(text=tr("back"), callback_data="menu:root")],
     ])
     return text, kb
 
@@ -120,25 +122,28 @@ async def build_tasks_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
         )).all()
 
     if not rows:
-        text = "No open tasks."
+        text = tr("tasks.empty")
     else:
-        lines = ["<b>Open tasks</b>\n"]
+        lines = [f"<b>{tr('tasks.title')}</b>\n"]
         for t, c in rows:
             due = ""
             if t.due_at:
                 # display in user's timezone
                 tz = await get_user_tz(user_id)
-                due = f" · due {t.due_at.astimezone(tz).strftime('%a %d %b %H:%M')}"
+                shown_due = (t.due_at.astimezone(tz).strftime('%Y-%m-%d %H:%M')
+                             if current_language() == "fa" else
+                             t.due_at.astimezone(tz).strftime('%a %d %b %H:%M'))
+                due = f" · {tr('tasks.due', day=shown_due)}"
             cat = f"[{escape(c.name)}] " if c else ""
             lines.append(f"• {cat}<b>{escape(t.title)}</b>{due}")
         text = "\n".join(lines)
 
-    kb_rows = [[InlineKeyboardButton(text="➕ New task", callback_data="task:new")]]
+    kb_rows = [[InlineKeyboardButton(text=tr("tasks.new"), callback_data="task:new")]]
     for t, _ in rows:
         kb_rows.append([InlineKeyboardButton(
             text=f"⚙️ {t.title[:40]}",
             callback_data=f"task:open:{t.id}",
         )])
-    kb_rows.append([InlineKeyboardButton(text="⬅️ Back", callback_data="menu:root")])
+    kb_rows.append([InlineKeyboardButton(text=tr("back"), callback_data="menu:root")])
 
     return text, InlineKeyboardMarkup(inline_keyboard=kb_rows)

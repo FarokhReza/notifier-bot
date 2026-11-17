@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Choose timezone</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 20px; font: 16px system-ui, sans-serif;
+      color: var(--tg-theme-text-color, #17202a);
+      background: var(--tg-theme-bg-color, #fff); }
+    main { max-width: 480px; margin: 0 auto; }
+    h1 { font-size: 24px; margin: 12px 0; }
+    p { color: var(--tg-theme-hint-color, #666); line-height: 1.45; }
+    label { display: block; font-weight: 600; margin: 24px 0 8px; }
+    input, select { display: block; width: 100%; padding: 12px; font: inherit;
+      border-radius: 12px; border: 1px solid var(--tg-theme-hint-color, #aaa);
+      color: inherit; background: var(--tg-theme-secondary-bg-color, #f4f4f4); }
+    select { margin-top: 12px; min-height: 220px; }
+    option { padding: 8px; }
+    button { width: 100%; margin-top: 24px; padding: 15px; border: 0; border-radius: 12px;
+      color: var(--tg-theme-button-text-color, #fff);
+      background: var(--tg-theme-button-color, #2481cc); font: 600 17px system-ui; }
+    #error { color: #c0392b; min-height: 1.4em; }
+  </style>
+</head>
+<body><main>
+  <h1>Choose your timezone</h1>
+  <p>Search for your city, check its current local time, then save it to the bot.</p>
+  <label for="search">City or timezone</label>
+  <input id="search" type="search" autocomplete="off" placeholder="For example: Tehran, London, New York">
+  <select id="zones" size="9" aria-label="Timezones"></select>
+  <p id="preview" aria-live="polite"></p>
+  <button id="save" type="button">Use this timezone</button>
+  <p id="error" role="alert"></p>
+</main>
+<script>
+  const tg = window.Telegram?.WebApp;
+  const zones = __TIMEZONES__;
+  const params = new URLSearchParams(location.search);
+  const list = document.getElementById('zones');
+  const search = document.getElementById('search');
+  const preview = document.getElementById('preview');
+  const error = document.getElementById('error');
+  const save = document.getElementById('save');
+  let selected = zones.includes(params.get('tz')) ? params.get('tz') : 'UTC';
+
+  function showPreview() {
+    try {
+      const local = new Intl.DateTimeFormat(undefined, {
+        timeZone: selected, dateStyle: 'medium', timeStyle: 'short'
+      }).format(new Date());
+      preview.textContent = selected + ' · ' + local;
+    } catch (_) {
+      preview.textContent = selected;
+    }
+  }
+
+  function render() {
+    const query = search.value.trim().toLowerCase().replaceAll(' ', '_');
+    const matches = zones.filter(zone => zone.toLowerCase().includes(query));
+    if (matches.length && !matches.includes(selected)) {
+      selected = matches[0];
+      showPreview();
+    }
+    list.replaceChildren();
+    const visible = matches.slice(0, 150);
+    if (matches.includes(selected) && !visible.includes(selected)) visible.unshift(selected);
+    for (const zone of visible) {
+      const option = document.createElement('option');
+      option.value = zone;
+      option.textContent = zone.replaceAll('_', ' ');
+      option.selected = zone === selected;
+      list.append(option);
+    }
+    save.disabled = matches.length === 0;
+    error.textContent = matches.length === 0 ? 'No matching timezone found.' : '';
+  }
+
+  search.addEventListener('input', render);
+  list.addEventListener('change', () => {
+    selected = list.value;
+    showPreview();
+  });
+  document.getElementById('save').addEventListener('click', () => {
+    if (!zones.includes(selected)) {
+      error.textContent = 'Choose a timezone first.';
+      return;
+    }
+    if (!tg?.sendData) {
+      error.textContent = 'Open this page from the bot in Telegram.';
+      return;
+    }
+    tg.sendData(JSON.stringify({ type: 'timezone', value: selected }));
+  });
+  tg?.ready();
+  tg?.expand();
+  render();
+  showPreview();
+</script>
+</body></html>

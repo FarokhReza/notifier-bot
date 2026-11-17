@@ -8,43 +8,47 @@ from app.handlers._views import build_today_view, build_habits_view, build_tasks
 from app.handlers.reminders import build_reminders_view
 from app.handlers.categories import build_categories_view
 from app.handlers.settings import build_settings_view
+from app.i18n import SUPPORTED_LANGUAGES, tr
 
 router = Router(name="menu")
-SECTION_LABELS = {
-    "🔔 Reminders", "✅ Today", "📋 Habits", "🗂 Tasks",
-    "📁 Categories", "⚙️ Settings",
+SECTIONS = ("reminders", "today", "habits", "tasks", "categories", "settings")
+SECTION_BY_LABEL = {
+    tr(f"nav.{section}", lang=lang): section
+    for lang in SUPPORTED_LANGUAGES for section in SECTIONS
 }
+SECTION_LABELS = set(SECTION_BY_LABEL)
+HOME_LABELS = {tr("nav.home", lang=lang) for lang in SUPPORTED_LANGUAGES}
 
 
 @router.callback_query(F.data == "menu:root")
 async def menu_root(cb: CallbackQuery, state: FSMContext):
     await state.clear()
-    await cb.message.edit_text("Main menu opened.")
-    await cb.message.answer("Main menu:", reply_markup=home_nav_kb())
+    await cb.message.edit_text(tr("nav.home"))
+    await cb.message.answer(tr("menu.ready"), reply_markup=home_nav_kb())
     await cb.answer()
 
 
 @router.message(Command("menu"))
-@router.message(F.text == "🏠 Home")
+@router.message(F.text.in_(HOME_LABELS))
 async def open_menu(message: Message, state: FSMContext):
     """Show the persistent main navigation."""
     await state.clear()  # Stop any unfinished habit/task/category flow.
-    await message.answer("Main menu:", reply_markup=home_nav_kb())
+    await message.answer(tr("menu.ready"), reply_markup=home_nav_kb())
 
 
 @router.message(F.text.in_(SECTION_LABELS))
 async def open_section(message: Message, state: FSMContext):
     await state.clear()
-    label = message.text
-    if label == "🔔 Reminders":
+    section = SECTION_BY_LABEL[message.text]
+    if section == "reminders":
         text, kb = await build_reminders_view(message.from_user.id)
-    elif label == "✅ Today":
+    elif section == "today":
         text, kb = await build_today_view(message.from_user.id)
-    elif label == "📋 Habits":
+    elif section == "habits":
         text, kb = await build_habits_view(message.from_user.id)
-    elif label == "🗂 Tasks":
+    elif section == "tasks":
         text, kb = await build_tasks_view(message.from_user.id)
-    elif label == "📁 Categories":
+    elif section == "categories":
         text, kb = await build_categories_view(message.from_user.id)
     else:
         text, kb = await build_settings_view(message.from_user.id)
@@ -55,6 +59,6 @@ async def open_section(message: Message, state: FSMContext):
 async def cancel_flow(cb: CallbackQuery, state: FSMContext):
     """Make Cancel return to the persistent navigation."""
     await state.clear()
-    await cb.message.edit_text("Cancelled.")
-    await cb.message.answer("Main menu:", reply_markup=home_nav_kb())
+    await cb.message.edit_text(tr("menu.cancelled"))
+    await cb.message.answer(tr("menu.ready"), reply_markup=home_nav_kb())
     await cb.answer()

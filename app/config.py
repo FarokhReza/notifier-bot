@@ -13,9 +13,14 @@ if not DATABASE_URL:
 
 DEFAULT_TIMEZONE = os.getenv("DEFAULT_TIMEZONE", "UTC")
 
-# Public HTTPS URL for the Telegram Mini App, served by this process through a
-# reverse proxy. Leave empty to use the existing in-chat picker.
-WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
+# Public HTTPS host for both Mini App pages. WEBAPP_URL remains a legacy
+# fallback for installations that have not moved to the shared host yet.
+WEBAPP_BASE_URL = os.getenv("WEBAPP_BASE_URL", "").strip().rstrip("/")
+_legacy_webapp_url = os.getenv("WEBAPP_URL", "").strip()
+WEBAPP_URL = (f"{WEBAPP_BASE_URL}/miniapp/clock" if WEBAPP_BASE_URL
+              else _legacy_webapp_url)
+TIMEZONE_WEBAPP_URL = (f"{WEBAPP_BASE_URL}/miniapp/choose-timezone"
+                       if WEBAPP_BASE_URL else "")
 WEBAPP_HOST = os.getenv("WEBAPP_HOST", "127.0.0.1")
 WEBAPP_PORT = int(os.getenv("WEBAPP_PORT", "8080"))
 

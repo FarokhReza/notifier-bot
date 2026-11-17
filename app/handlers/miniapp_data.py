@@ -3,6 +3,7 @@ import json
 import re
 from datetime import datetime
 from html import escape
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -12,7 +13,8 @@ from app.core.time import get_user_tz
 from app.ui.keyboards import home_nav_kb
 from states import HabitCreateStates, HabitReminderEditStates, ReminderStates
 
-from . import tasks
+from . import settings, tasks
+from app.i18n import tr
 
 router = Router(name="miniapp_data")
 
@@ -27,6 +29,18 @@ async def receive_miniapp_data(msg: Message, state: FSMContext):
         payload = {}
     if kind == "task_datetime":
         await tasks.task_miniapp_result(msg, state)
+        return
+    if kind == "timezone":
+        value = payload.get("value")
+        try:
+            if not isinstance(value, str) or not 1 <= len(value) <= 64:
+                raise ValueError
+            ZoneInfo(value)
+        except (ValueError, ZoneInfoNotFoundError):
+            await msg.answer(tr("settings.invalid_timezone"), reply_markup=home_nav_kb())
+            return
+        await state.clear()
+        await settings.save_timezone_from_miniapp(msg, value)
         return
 
     current = await state.get_state()
