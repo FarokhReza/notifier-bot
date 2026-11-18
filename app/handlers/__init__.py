@@ -1,6 +1,6 @@
 from aiogram import Dispatcher
 
-from . import start, menu, habits, tasks, categories, stats, settings, reminders, miniapp_data, backup
+from . import start, menu, habits, tasks, categories, stats, settings, reminders, miniapp_data, backup, reply_navigation
 
 
 def register_all_routers(dp: Dispatcher) -> None:
@@ -11,6 +11,7 @@ def register_all_routers(dp: Dispatcher) -> None:
     dp.include_router(reminders.forward_router)
     dp.include_router(start.router)
     dp.include_router(menu.router)
+    dp.include_router(reply_navigation.router)
     dp.include_router(reminders.router)
     dp.include_router(habits.router)
     dp.include_router(tasks.router)

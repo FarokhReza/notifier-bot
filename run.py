@@ -9,7 +9,9 @@ from database import init_db
 from app.config import WEBAPP_URL
 from app.miniapp import start_webapp_server
 from app.services.backup import schedule_daily_backup
+from app.services.habit_grace import mark_unanswered_days_missed
 from app.i18n import UserLanguageMiddleware
+from apscheduler.triggers.interval import IntervalTrigger
 
 
 async def main() -> None:
@@ -20,7 +22,12 @@ async def main() -> None:
     dp.update.outer_middleware(UserLanguageMiddleware())
     register_all_routers(dp)
     await restore_schedules()
+    await mark_unanswered_days_missed(catch_up=True)
     schedule_daily_backup()
+    scheduler.add_job(
+        mark_unanswered_days_missed, trigger=IntervalTrigger(minutes=1),
+        id="habit_missed_grace", replace_existing=True, coalesce=True, max_instances=1,
+    )
 
     webapp_runner = await start_webapp_server() if WEBAPP_URL else None
     scheduler.start()

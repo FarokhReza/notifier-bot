@@ -4,13 +4,14 @@ Keeps callback_data prefixes consistent across the codebase.
 """
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
-    ReplyKeyboardMarkup, KeyboardButton,
+    ReplyKeyboardMarkup, KeyboardButton, WebAppInfo,
 )
 from sqlalchemy import select, or_
 
 from database import AsyncSessionLocal
 from models import Category
 from app.i18n import SUPPORTED_LANGUAGES, tr
+from app.ui.miniapp_urls import timezone_picker_url
 
 
 # ----------------------------------------------------------------
@@ -86,46 +87,24 @@ async def category_picker_kb(user_id: int, prefix: str) -> InlineKeyboardMarkup:
 # ----------------------------------------------------------------
 # Settings / timezone picker
 # ----------------------------------------------------------------
-def settings_kb(lang: str | None = None) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=tr("settings.change_timezone", lang=lang), callback_data="settings:tz")],
-        [InlineKeyboardButton(text=tr("settings.change_language", lang=lang), callback_data="settings:language")],
-        [InlineKeyboardButton(text=tr("back", lang=lang), callback_data="menu:root")],
-    ])
+def settings_reply_kb(lang: str | None = None, tz_name: str = "UTC") -> ReplyKeyboardMarkup:
+    picker_url = timezone_picker_url(tz_name)
+    rows = []
+    if picker_url:
+        rows.append([KeyboardButton(text=tr("settings.change_timezone", lang=lang),
+                                    web_app=WebAppInfo(url=picker_url))])
+    rows.append([KeyboardButton(text=tr("settings.change_language", lang=lang))])
+    rows.append([KeyboardButton(text=tr("nav.home", lang=lang))])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
 
 
-def language_picker_kb() -> InlineKeyboardMarkup:
-    buttons = [InlineKeyboardButton(text=name, callback_data=f"lang_pick:{code}")
-               for code, name in SUPPORTED_LANGUAGES.items()]
-    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
-    rows.append([InlineKeyboardButton(text=tr("back"), callback_data="menu:settings")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+def language_reply_kb(lang: str | None = None) -> ReplyKeyboardMarkup:
+    names = [KeyboardButton(text=name) for name in SUPPORTED_LANGUAGES.values()]
+    rows = [names[i:i + 2] for i in range(0, len(names), 2)]
+    rows.append([KeyboardButton(text=tr("nav.settings", lang=lang)),
+                 KeyboardButton(text=tr("nav.home", lang=lang))])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
 
-
-COMMON_TIMEZONES = [
-    ("🇮🇷 Tehran",       "Asia/Tehran"),
-    ("🇦🇪 Dubai",        "Asia/Dubai"),
-    ("🇹🇷 Istanbul",     "Europe/Istanbul"),
-    ("🇬🇧 London",       "Europe/London"),
-    ("🇩🇪 Berlin",       "Europe/Berlin"),
-    ("🇺🇸 New York",     "America/New_York"),
-    ("🇺🇸 Los Angeles",  "America/Los_Angeles"),
-    ("🇯🇵 Tokyo",        "Asia/Tokyo"),
-    ("🇮🇳 Kolkata",      "Asia/Kolkata"),
-    ("🌐 UTC",           "UTC"),
-]
-
-
-def timezone_picker_kb() -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text=label, callback_data=f"tz_pick:{tz}")]
-        for label, tz in COMMON_TIMEZONES
-    ]
-    rows.append([InlineKeyboardButton(text=tr("settings.manual_button"),
-                                      callback_data="tz_pick:__manual__")])
-    rows.append([InlineKeyboardButton(text=tr("cancel"),
-                                      callback_data="menu:settings")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def welcome_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[

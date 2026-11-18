@@ -1,12 +1,19 @@
 """Telegram Mini App pages for clock and timezone selection."""
-import json
+import math
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import web
+from aiogram.utils.web_app import safe_parse_webapp_init_data
+from sqlalchemy import select
+from timezonefinder import TimezoneFinder
 
-from app.config import WEBAPP_HOST, WEBAPP_PORT
+from app.config import BOT_TOKEN, WEBAPP_HOST, WEBAPP_PORT
+from app.services.scheduler import reschedule_user_reminders
+from database import AsyncSessionLocal
+from models import User
 
 
 HTML = """<!doctype html>
@@ -82,23 +89,75 @@ async def page(_request: web.Request) -> web.Response:
 @lru_cache(maxsize=1)
 def _timezone_html() -> str:
     template = (Path(__file__).with_name("miniapp_pages") / "choose_timezone.html").read_text(encoding="utf-8")
-    zones = sorted({"UTC"} | {
-        zone for zone in available_timezones()
-        if "/" in zone and not zone.startswith(("Etc/", "posix/", "right/"))
-    })
-    return template.replace("__TIMEZONES__", json.dumps(zones, ensure_ascii=False))
+    world = (Path(__file__).with_name("miniapp_pages") / "world.svg").read_text(encoding="utf-8")
+    return template.replace("__WORLD_SVG__", world)
+
+
+@lru_cache(maxsize=1)
+def _timezone_finder() -> TimezoneFinder:
+    return TimezoneFinder()
 
 
 async def timezone_page(_request: web.Request) -> web.Response:
-    return web.Response(text=_timezone_html(), content_type="text/html", headers={
+    response = web.Response(text=_timezone_html(), content_type="text/html", headers={
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     })
+    response.enable_compression()
+    return response
+
+
+async def timezone_at(request: web.Request) -> web.Response:
+    try:
+        latitude = float(request.query["lat"])
+        longitude = float(request.query["lon"])
+        if not (math.isfinite(latitude) and math.isfinite(longitude)
+                and -90 <= latitude <= 90 and -180 <= longitude <= 180):
+            raise ValueError
+    except (KeyError, ValueError):
+        raise web.HTTPBadRequest(text="Invalid coordinates")
+    zone = _timezone_finder().timezone_at(lat=latitude, lng=longitude)
+    if not zone or zone.startswith("Etc/"):
+        raise web.HTTPNotFound(text="No timezone at this location")
+    try:
+        ZoneInfo(zone)
+    except ZoneInfoNotFoundError:
+        raise web.HTTPNotFound(text="Timezone unavailable")
+    return web.json_response({"timezone": zone}, headers={"Cache-Control": "public, max-age=86400"})
+
+
+async def save_timezone(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        init_data = payload["init_data"]
+        zone = payload["timezone"]
+        if not isinstance(init_data, str) or not isinstance(zone, str) or len(zone) > 64:
+            raise ValueError
+        session = safe_parse_webapp_init_data(BOT_TOKEN, init_data)
+        now = datetime.now(timezone.utc)
+        auth_date = session.auth_date.replace(tzinfo=timezone.utc) if session.auth_date.tzinfo is None else session.auth_date
+        age = now - auth_date
+        if not session.user or not -timedelta(minutes=1) <= age <= timedelta(hours=1):
+            raise ValueError
+        ZoneInfo(zone)
+    except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError):
+        raise web.HTTPUnauthorized(text="Invalid or expired Mini App session")
+
+    async with AsyncSessionLocal() as db:
+        user = (await db.execute(select(User).where(User.telegram_id == session.user.id))).scalar_one_or_none()
+        if user is None:
+            raise web.HTTPNotFound(text="Use /start in the bot first")
+        user.timezone = zone
+        await db.commit()
+    await reschedule_user_reminders(session.user.id)
+    return web.json_response({"timezone": zone}, headers={"Cache-Control": "no-store"})
 
 
 def make_webapp() -> web.Application:
     app = web.Application()
     app.router.add_get("/miniapp/clock", page)
     app.router.add_get("/miniapp/choose-timezone", timezone_page)
+    app.router.add_get("/miniapp/timezone-at", timezone_at)
+    app.router.add_post("/miniapp/timezone", save_timezone)
     app.router.add_get("/miniapp", old_page_redirect)
     app.router.add_get("/miniapp/", old_page_redirect)
     return app

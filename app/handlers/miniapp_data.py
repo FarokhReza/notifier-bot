@@ -11,7 +11,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from app.core.time import get_user_tz
 from app.ui.keyboards import home_nav_kb
-from states import HabitCreateStates, HabitReminderEditStates, ReminderStates
+from states import HabitCreateStates, HabitReminderEditStates, ReminderStates, SettingsStates
 
 from . import settings, tasks
 from app.i18n import tr
@@ -41,6 +41,7 @@ async def receive_miniapp_data(msg: Message, state: FSMContext):
             return
         await state.clear()
         await settings.save_timezone_from_miniapp(msg, value)
+        await state.set_state(SettingsStates.menu)
         return
 
     current = await state.get_state()

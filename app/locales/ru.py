@@ -24,6 +24,10 @@ TEXT = {
   "settings.change_timezone_miniapp": "🌍 Выбрать часовой пояс в мини-приложении",
   "today.empty": "Привычек пока нет. Добавьте одну в 📋 Привычки.",
   "today.title": "Сегодня — {day}",
+  "today.history_title": "Привычки — {day}",
+  "today.previous_day": "⬅️ Предыдущий день",
+  "today.next_day": "Следующий день ➡️",
+  "today.no_habits_day": "В этот день не было активных привычек.",
   "habits.empty": "Привычек пока нет.",
   "habits.title": "Ваши привычки",
   "habits.new": "➕ Новая привычка",
@@ -51,5 +55,5 @@ TEXT = {
   "task.ask_title": "Название задачи?",
   "task.ask_category": "Какая категория?",
   "settings.pick_timezone": "Выберите часовой пояс. Напоминания будут приходить по местному времени.",
-  "settings.open_timezone_picker": "Откройте мини-приложение для поиска города или используйте кнопки здесь."
+  "settings.open_timezone_picker": "Откройте мини-приложение, чтобы выбрать часовой пояс на карте."
 }

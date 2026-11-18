@@ -24,6 +24,10 @@ TEXT = {
   "settings.change_timezone_miniapp": "🌍 اختيار المنطقة الزمنية في التطبيق المصغر",
   "today.empty": "ليس لديك عادات بعد. أضف واحدة من 📋 العادات.",
   "today.title": "اليوم — {day}",
+  "today.history_title": "سجل العادات — {day}",
+  "today.previous_day": "⬅️ اليوم السابق",
+  "today.next_day": "اليوم التالي ➡️",
+  "today.no_habits_day": "لم تكن هناك عادات نشطة في هذا اليوم.",
   "habits.empty": "ليس لديك عادات بعد.",
   "habits.title": "عاداتك",
   "habits.new": "➕ عادة جديدة",
@@ -51,5 +55,5 @@ TEXT = {
   "task.ask_title": "ما عنوان المهمة؟",
   "task.ask_category": "أي فئة؟",
   "settings.pick_timezone": "اختر منطقتك الزمنية. ستصل التذكيرات بتوقيتك المحلي.",
-  "settings.open_timezone_picker": "افتح التطبيق المصغر للبحث عن مدينتك، أو استخدم الأزرار هنا."
+  "settings.open_timezone_picker": "افتح التطبيق المصغر لاختيار منطقتك الزمنية على الخريطة."
 }

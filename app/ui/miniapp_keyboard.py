@@ -3,8 +3,9 @@ from urllib.parse import urlencode
 
 from aiogram.types import KeyboardButton, ReplyKeyboardMarkup, WebAppInfo
 
-from app.config import WEBAPP_URL, TIMEZONE_WEBAPP_URL
+from app.config import WEBAPP_URL
 from app.ui.keyboards import home_nav_kb
+from app.ui.miniapp_urls import timezone_picker_url
 from app.i18n import tr
 
 
@@ -22,11 +23,9 @@ def picker_keyboard(tz_name: str, *, mode: str = "datetime") -> ReplyKeyboardMar
 
 
 def timezone_picker_keyboard(tz_name: str) -> ReplyKeyboardMarkup | None:
-    if not TIMEZONE_WEBAPP_URL.startswith("https://"):
+    url = timezone_picker_url(tz_name)
+    if url is None:
         return None
-    separator = "&" if "?" in TIMEZONE_WEBAPP_URL else "?"
-    url = TIMEZONE_WEBAPP_URL + separator + urlencode({"tz": tz_name})
     return ReplyKeyboardMarkup(keyboard=[
         [KeyboardButton(text=tr("settings.change_timezone_miniapp"), web_app=WebAppInfo(url=url))],
-        *home_nav_kb().keyboard,
     ], resize_keyboard=True, is_persistent=True)

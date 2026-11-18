@@ -24,6 +24,10 @@ TEXT = {
   "settings.change_timezone_miniapp": "🌍 Zeitzone in der Mini App wählen",
   "today.empty": "Noch keine Gewohnheiten. Füge eine unter 📋 Gewohnheiten hinzu.",
   "today.title": "Heute — {day}",
+  "today.history_title": "Gewohnheiten — {day}",
+  "today.previous_day": "⬅️ Vorheriger Tag",
+  "today.next_day": "Nächster Tag ➡️",
+  "today.no_habits_day": "An diesem Tag gab es keine aktiven Gewohnheiten.",
   "habits.empty": "Noch keine Gewohnheiten.",
   "habits.title": "Deine Gewohnheiten",
   "habits.new": "➕ Neue Gewohnheit",
@@ -51,5 +55,5 @@ TEXT = {
   "task.ask_title": "Titel der Aufgabe?",
   "task.ask_category": "Welche Kategorie?",
   "settings.pick_timezone": "Wähle deine Zeitzone. Erinnerungen folgen deiner Ortszeit.",
-  "settings.open_timezone_picker": "Öffne die Mini App, um deine Stadt zu suchen, oder nutze die Schaltflächen hier."
+  "settings.open_timezone_picker": "Öffne die Mini App, um deine Zeitzone auf der Karte zu wählen."
 }

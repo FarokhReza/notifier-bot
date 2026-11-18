@@ -2,8 +2,11 @@
 
 Telegram bot for tracking habits (do / don't) and one-off tasks with deadlines.
 The persistent chat keyboard contains Reminders, Today, Habits, Tasks,
-Categories, Settings, and Home. Open a section there; buttons attached to a
-message are for actions on that specific item or for confirming a choice.
+Categories, Settings, and Home. Opening a section replaces the chat keyboard
+with its list and item actions. Setup and confirmation choices stay attached to
+the relevant message.
+Opening Settings replaces the chat keyboard with Change timezone, Change
+language, and Home. Choosing a language shows language buttons there too.
 English, Persian, Arabic, Spanish, French, German, Turkish, Russian, and
 Portuguese are available under **Settings → Change language**. New users start
 in a supported Telegram language when available; existing accounts keep English
@@ -14,6 +17,10 @@ to English.
 Open a habit or task from the menu and tap **Edit title** to rename it.
 The current title appears with a **Copy title** button; paste it into the chat
 box, change the wording, and send it back.
+The Today screen has Previous day and Next day controls, so a habit result can
+be corrected after midnight. An unanswered habit day becomes Missed 48 hours
+after the midnight that ended that day, using the user's timezone. Existing
+check-ins are kept, and an automatic Missed result can still be corrected.
 
 Standalone reminders repeat quotes or other text without done/missed tracking.
 Open a saved reminder to pause or resume it. Open a task to add multiple
@@ -62,9 +69,16 @@ without forwarding metadata. Commands and Home keep their normal behavior.
 
 ## Mini App setup
 
-Set `WEBAPP_BASE_URL=https://botfeature.thez.qzz.io` in `.env`. The bot serves
-`/miniapp/clock` for date and time and `/miniapp/choose-timezone` for a searchable
-timezone picker. Telegram requires public HTTPS. `run.py` serves both paths on
+Set `WEBAPP_BASE_URL=https://botfeatures.thez.qzz.io` in `.env`. The bot serves
+`/miniapp/clock` for date and time and `/miniapp/choose-timezone` for a map
+timezone picker with a small, bundled world map. Tap a country and the bot
+looks up the timezone for that exact point; zoom near borders if needed.
+Only the selected point is marked. The displayed timezone and local time can
+be checked before saving. The map is derived from Natural Earth's public-domain
+110m country boundaries via `world-atlas`; it does not request map tiles.
+Timezone boundary data is installed on the server with `timezonefinder`.
+Telegram requires
+public HTTPS. `run.py` serves both paths on
 `WEBAPP_HOST:WEBAPP_PORT` (default `127.0.0.1:8080`); forward `/miniapp/` on
 the new host to that local address in Nginx. For example, inside the new host's
 HTTPS server block:
@@ -85,6 +99,10 @@ Restart the bot after changing `.env`. The clock page sends the chosen date or
 time back through Telegram for confirmation. The timezone page saves a valid
 IANA timezone immediately and rebuilds that user's reminder schedules. The old
 `/miniapp` path redirects to `/miniapp/clock` during migration.
+Settings offers timezone selection only through the Mini App. Set
+`WEBAPP_BASE_URL` before letting users change their timezone. The **Change
+timezone** button in Settings opens the map directly; inline Mini App saves
+are checked against Telegram's signed session data before changing the user.
 
 ## Daily admin backup
 

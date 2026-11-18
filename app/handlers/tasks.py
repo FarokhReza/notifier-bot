@@ -20,6 +20,7 @@ from app.i18n import tr
 from app.services.scheduler import schedule_task_reminder
 from app.bot import scheduler
 from app.handlers._views import build_tasks_view
+from app.handlers.reply_navigation import show_actions
 
 router = Router(name="tasks")
 
@@ -259,12 +260,10 @@ async def task_rename_save(msg: Message, state: FSMContext):
     if task is None:
         await msg.answer("Task not found. It may have been deleted.")
         return
-    await msg.answer(
-        f"✅ Task renamed to <b>{escape(title)}</b>.", parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="⬅️ Back to task", callback_data=f"task:open:{tid}")],
-        ]),
-    )
+    await show_actions(msg, state, f"✅ Task renamed to <b>{escape(title)}</b>.",
+                       InlineKeyboardMarkup(inline_keyboard=[
+                           [InlineKeyboardButton(text="⬅️ Back to task", callback_data=f"task:open:{tid}")],
+                       ]), parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("task:done:"))

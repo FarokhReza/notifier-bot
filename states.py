@@ -25,7 +25,11 @@ class CategoryCreateStates(StatesGroup):
     name = State()
 
 class SettingsStates(StatesGroup):
-    waiting_for_timezone = State()
+    menu = State()
+    language = State()
+
+class BrowseStates(StatesGroup):
+    actions = State()
 
 class ReminderStates(StatesGroup):
     text = State()

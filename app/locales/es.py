@@ -24,6 +24,10 @@ TEXT = {
   "settings.change_timezone_miniapp": "🌍 Elegir zona horaria en la Mini App",
   "today.empty": "Aún no tienes hábitos. Añade uno desde 📋 Hábitos.",
   "today.title": "Hoy — {day}",
+  "today.history_title": "Hábitos — {day}",
+  "today.previous_day": "⬅️ Día anterior",
+  "today.next_day": "Día siguiente ➡️",
+  "today.no_habits_day": "No había hábitos activos ese día.",
   "habits.empty": "Aún no tienes hábitos.",
   "habits.title": "Tus hábitos",
   "habits.new": "➕ Nuevo hábito",
@@ -51,5 +55,5 @@ TEXT = {
   "task.ask_title": "¿Título de la tarea?",
   "task.ask_category": "¿Categoría?",
   "settings.pick_timezone": "Elige tu zona horaria. Los recordatorios usarán tu hora local.",
-  "settings.open_timezone_picker": "Abre la Mini App para buscar tu ciudad o usa los botones de aquí."
+  "settings.open_timezone_picker": "Abre la Mini App para elegir tu zona horaria en el mapa."
 }

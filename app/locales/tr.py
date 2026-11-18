@@ -24,6 +24,10 @@ TEXT = {
   "settings.change_timezone_miniapp": "🌍 Mini App'te saat dilimi seç",
   "today.empty": "Henüz alışkanlığın yok. 📋 Alışkanlıklar bölümünden ekle.",
   "today.title": "Bugün — {day}",
+  "today.history_title": "Alışkanlıklar — {day}",
+  "today.previous_day": "⬅️ Önceki gün",
+  "today.next_day": "Sonraki gün ➡️",
+  "today.no_habits_day": "Bu gün etkin alışkanlık yoktu.",
   "habits.empty": "Henüz alışkanlığın yok.",
   "habits.title": "Alışkanlıkların",
   "habits.new": "➕ Yeni alışkanlık",
@@ -51,5 +55,5 @@ TEXT = {
   "task.ask_title": "Görev başlığı?",
   "task.ask_category": "Hangi kategori?",
   "settings.pick_timezone": "Saat dilimini seç. Hatırlatıcılar yerel saatine göre gönderilir.",
-  "settings.open_timezone_picker": "Şehrini aramak için Mini App'i aç veya buradaki düğmeleri kullan."
+  "settings.open_timezone_picker": "Saat dilimini haritada seçmek için Mini App'i aç."
 }

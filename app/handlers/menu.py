@@ -8,7 +8,9 @@ from app.handlers._views import build_today_view, build_habits_view, build_tasks
 from app.handlers.reminders import build_reminders_view
 from app.handlers.categories import build_categories_view
 from app.handlers.settings import build_settings_view
+from app.handlers.reply_navigation import show_actions
 from app.i18n import SUPPORTED_LANGUAGES, tr
+from states import SettingsStates
 
 router = Router(name="menu")
 SECTIONS = ("reminders", "today", "habits", "tasks", "categories", "settings")
@@ -52,7 +54,11 @@ async def open_section(message: Message, state: FSMContext):
         text, kb = await build_categories_view(message.from_user.id)
     else:
         text, kb = await build_settings_view(message.from_user.id)
-    await message.answer(text, parse_mode="HTML", reply_markup=kb)
+        await state.set_state(SettingsStates.menu)
+    if section == "settings":
+        await message.answer(text, parse_mode="HTML", reply_markup=kb)
+    else:
+        await show_actions(message, state, text, kb, parse_mode="HTML")
 
 
 @router.callback_query(F.data == "flow:cancel")

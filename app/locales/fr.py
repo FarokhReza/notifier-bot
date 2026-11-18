@@ -24,6 +24,10 @@ TEXT = {
   "settings.change_timezone_miniapp": "🌍 Choisir le fuseau horaire dans la Mini App",
   "today.empty": "Aucune habitude pour le moment. Ajoutez-en une dans 📋 Habitudes.",
   "today.title": "Aujourd’hui — {day}",
+  "today.history_title": "Habitudes — {day}",
+  "today.previous_day": "⬅️ Jour précédent",
+  "today.next_day": "Jour suivant ➡️",
+  "today.no_habits_day": "Aucune habitude n’était active ce jour-là.",
   "habits.empty": "Aucune habitude pour le moment.",
   "habits.title": "Vos habitudes",
   "habits.new": "➕ Nouvelle habitude",
@@ -51,5 +55,5 @@ TEXT = {
   "task.ask_title": "Titre de la tâche ?",
   "task.ask_category": "Quelle catégorie ?",
   "settings.pick_timezone": "Choisissez votre fuseau horaire. Les rappels suivront votre heure locale.",
-  "settings.open_timezone_picker": "Ouvrez la Mini App pour chercher votre ville, ou utilisez les boutons ici."
+  "settings.open_timezone_picker": "Ouvrez la Mini App pour choisir votre fuseau horaire sur la carte."
 }

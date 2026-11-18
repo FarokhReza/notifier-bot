@@ -20,7 +20,8 @@ from app.ui.miniapp_keyboard import picker_keyboard
 from app.i18n import set_language, tr
 from database import AsyncSessionLocal
 from models import Reminder
-from states import ForwardCaptureStates, HabitCreateStates, ReminderStates, TaskCreateStates
+from states import BrowseStates, ForwardCaptureStates, HabitCreateStates, ReminderStates, TaskCreateStates
+from app.handlers.reply_navigation import show_actions
 
 router = Router(name="reminders")
 forward_router = Router(name="forward_reminders")
@@ -48,12 +49,15 @@ async def build_reminders_view(user_id: int):
     tz = await get_user_tz(user_id)
     text = f"{tr('reminders.title')}\n{tr('reminders.timezone', timezone=tz.key)}\n\n"
     text += tr("reminders.choose") if reminders else tr("reminders.empty")
-    text += "\n" + tr("reminders.tip")
+    for index, rem in enumerate(reminders, 1):
+        preview = escape((rem.message or "").replace("\n", " ")[:90])
+        text += f"\n{index}. {'🔔' if rem.is_active else '⏸'} {rem.time_of_day:%H:%M} · {preview}"
+    text += "\n\n" + tr("reminders.tip")
     rows = [[InlineKeyboardButton(text=tr("reminders.new"), callback_data="reminder:new")]]
     rows += [[InlineKeyboardButton(
-        text=f"{'🔔' if rem.is_active else '⏸'} {rem.time_of_day:%H:%M} · {(rem.message or '')[:40]}",
+        text=f"{index}. {'🔔' if rem.is_active else '⏸'} {(rem.message or '').replace(chr(10), ' ')[:32]}",
         callback_data=f"reminder:open:{rem.id}",
-    )] for rem in reminders]
+    )] for index, rem in enumerate(reminders, 1)]
     rows.append([InlineKeyboardButton(text=tr("back"), callback_data="menu:root")])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -64,14 +68,14 @@ async def reminders_command(msg: Message, state: FSMContext):
     user, _ = await get_or_create_user(msg.from_user)
     set_language(user.language)
     text, kb = await build_reminders_view(msg.from_user.id)
-    await msg.answer(text, reply_markup=kb)
+    await show_actions(msg, state, text, kb, parse_mode="HTML")
 
 
 @router.callback_query(F.data == "menu:reminders")
 async def reminders_menu(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     text, kb = await build_reminders_view(cb.from_user.id)
-    await cb.message.edit_text(text, reply_markup=kb)
+    await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     await cb.answer()
 
 
@@ -110,7 +114,7 @@ async def forward_to_reminder(msg: Message, state: FSMContext):
     if current == ReminderStates.text.state and (await state.get_data()).get("reminder_id"):
         await reminder_text(msg, state)
         return
-    if current not in (None, ReminderStates.text.state):
+    if current not in (None, ReminderStates.text.state, BrowseStates.actions.state):
         await msg.answer(tr("forward.in_progress"))
         return
     text = (msg.text or msg.caption or "").strip()
@@ -179,7 +183,7 @@ async def choose_captured_type(cb: CallbackQuery, state: FSMContext):
 
 
 @capture_router.message(
-    StateFilter(None), F.chat.type == "private", F.text | F.caption,
+    StateFilter(None, BrowseStates.actions), F.chat.type == "private", F.text | F.caption,
     ~F.text.startswith("/"), F.text != "🏠 Home",
 )
 async def capture_unmarked_message(msg: Message, state: FSMContext):
@@ -277,7 +281,7 @@ async def reminder_time(msg: Message, state: FSMContext):
     await state.clear()
     text, kb = await build_reminders_view(msg.from_user.id)
     await msg.answer(tr("reminders.saved", time=value), reply_markup=home_nav_kb())
-    await msg.answer(text, reply_markup=kb)
+    await show_actions(msg, state, text, kb, parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("reminder:open:"))

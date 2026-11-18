@@ -4,7 +4,7 @@ Handlers call these to build a text + keyboard pair. No side effects,
 no Telegram API calls. This avoids circular imports between routers
 (e.g. start.py importing from habits.py).
 """
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -19,12 +19,13 @@ from app.core.time import get_user_tz
 from app.i18n import current_language, tr
 
 
-async def build_today_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+async def build_today_view(user_id: int, day: date | None = None) -> tuple[str, InlineKeyboardMarkup]:
     tz = await get_user_tz(user_id)
     today = datetime.now(tz).date()
+    selected_day = day or today
 
     async with AsyncSessionLocal() as db:
-        habits = (await db.execute(
+        all_habits = (await db.execute(
             select(Habit).where(
                 Habit.user_id == user_id,
                 Habit.is_active == True,
@@ -34,24 +35,45 @@ async def build_today_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
         logs = {l.habit_id: l for l in (await db.execute(
             select(HabitLog).where(
                 HabitLog.user_id == user_id,
-                HabitLog.log_date == today,
+                HabitLog.log_date == selected_day,
             )
         )).scalars().all()}
 
+    def local_start(habit: Habit) -> date:
+        created = habit.created_at
+        if created is None:
+            return today
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        return created.astimezone(tz).date()
+
+    earliest_day = min((local_start(h) for h in all_habits), default=selected_day)
+    habits = [h for h in all_habits if local_start(h) <= selected_day]
+
+    navigation = []
+    if selected_day > earliest_day:
+        previous = selected_day - timedelta(days=1)
+        navigation.append(InlineKeyboardButton(text=tr("today.previous_day"), callback_data=f"day:{previous:%Y%m%d}"))
+    if selected_day < today:
+        following = selected_day + timedelta(days=1)
+        navigation.append(InlineKeyboardButton(text=tr("today.next_day"), callback_data=f"day:{following:%Y%m%d}"))
+
     if not habits:
         return (
-            tr("today.empty"),
+            tr("today.empty") if selected_day == today else tr("today.no_habits_day"),
             InlineKeyboardMarkup(inline_keyboard=[
+                *([navigation] if navigation else []),
                 [InlineKeyboardButton(text=tr("nav.habits"), callback_data="menu:habits")],
                 [InlineKeyboardButton(text=tr("back"), callback_data="menu:root")],
             ]),
         )
 
-    shown_day = today.isoformat() if current_language() == "fa" else today.strftime('%a %d %b')
-    lines = [f"<b>{tr('today.title', day=shown_day)}</b>\n"]
+    shown_day = selected_day.isoformat() if current_language() == "fa" else selected_day.strftime('%a %d %b %Y')
+    heading = "today.title" if selected_day == today else "today.history_title"
+    lines = [f"<b>{tr(heading, day=shown_day)}</b>\n"]
     rows: list[list[InlineKeyboardButton]] = []
 
-    for h in habits:
+    for number, h in enumerate(habits, start=1):
         log = logs.get(h.id)
         if log is None:
             icon, label = "⬜", tr("today.not_logged")
@@ -62,20 +84,22 @@ async def build_today_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
         else:
             icon, label = "➖", tr("today.skipped")
 
-        tag = "🚫" if h.kind == HabitKind.DONT else ""
-        lines.append(f"{icon} {tag} <b>{escape(h.name)}</b> — {label}")
+        tag = " 🚫" if h.kind == HabitKind.DONT else ""
+        lines.append(f"{number}. {icon}{tag} <b>{escape(h.name)}</b> — {label}")
 
         if h.kind == HabitKind.DO:
             rows.append([
-                InlineKeyboardButton(text=tr("today.done_button"), callback_data=f"log:{h.id}:done"),
-                InlineKeyboardButton(text=tr("today.missed_button"), callback_data=f"log:{h.id}:missed"),
+                InlineKeyboardButton(text=f"{number} - {tr('today.done_button')}", callback_data=f"log:{h.id}:{selected_day:%Y%m%d}:done"),
+                InlineKeyboardButton(text=f"{number} - {tr('today.missed_button')}", callback_data=f"log:{h.id}:{selected_day:%Y%m%d}:missed"),
             ])
         else:
             rows.append([
-                InlineKeyboardButton(text=tr("today.clean_button"), callback_data=f"log:{h.id}:done"),
-                InlineKeyboardButton(text=tr("today.failed_button"), callback_data=f"log:{h.id}:missed"),
+                InlineKeyboardButton(text=f"{number} - {tr('today.clean_button')}", callback_data=f"log:{h.id}:{selected_day:%Y%m%d}:done"),
+                InlineKeyboardButton(text=f"{number} - {tr('today.failed_button')}", callback_data=f"log:{h.id}:{selected_day:%Y%m%d}:missed"),
             ])
 
+    if navigation:
+        rows.append(navigation)
     rows.append([InlineKeyboardButton(text=tr("back"), callback_data="menu:root")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 

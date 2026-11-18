@@ -1,4 +1,4 @@
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from html import escape
 import re
 from types import SimpleNamespace
@@ -9,6 +9,7 @@ from aiogram.types import (
 )
 from aiogram.fsm.context import FSMContext
 from sqlalchemy import select, delete, or_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database import AsyncSessionLocal
 from models import (
@@ -32,6 +33,7 @@ from app.services.scheduler import (
 )
 from app.bot import scheduler
 from app.handlers._views import build_today_view, build_habits_view
+from app.handlers.reply_navigation import show_actions
 
 router = Router(name="habits")
 
@@ -49,6 +51,22 @@ async def habits_menu(cb: CallbackQuery):
 @router.callback_query(F.data == "menu:today")
 async def today_view(cb: CallbackQuery):
     text, kb = await build_today_view(cb.from_user.id)
+    await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("day:"))
+async def day_view(cb: CallbackQuery):
+    try:
+        day = datetime.strptime(cb.data.split(":", 1)[1], "%Y%m%d").date()
+    except (ValueError, AttributeError):
+        await cb.answer("Invalid day.", show_alert=True)
+        return
+    tz = await get_user_tz(cb.from_user.id)
+    if day > datetime.now(tz).date():
+        await cb.answer("Future days cannot be logged.", show_alert=True)
+        return
+    text, kb = await build_today_view(cb.from_user.id, day=day)
     await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
     await cb.answer()
 
@@ -141,12 +159,10 @@ async def habit_rename_save(msg: Message, state: FSMContext):
     if habit is None:
         await msg.answer("Habit not found. It may have been deleted.")
         return
-    await msg.answer(
-        f"✅ Habit renamed to <b>{escape(name)}</b>.", parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="⬅️ Back to habit", callback_data=f"habit:open:{hid}")],
-        ]),
-    )
+    await show_actions(msg, state, f"✅ Habit renamed to <b>{escape(name)}</b>.",
+                       InlineKeyboardMarkup(inline_keyboard=[
+                           [InlineKeyboardButton(text="⬅️ Back to habit", callback_data=f"habit:open:{hid}")],
+                       ]), parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("habit:delete:"))
@@ -482,6 +498,8 @@ async def habit_time_choice(cb: CallbackQuery, state: FSMContext):
 # ============================================================
 async def _save_checkin(user_id: int, habit_id: int, day: date, status: LogStatus) -> bool:
     """Validate habit ownership, upsert this day's log, and cancel any follow-up."""
+    tz = await get_user_tz(user_id)
+    today = datetime.now(tz).date()
     async with AsyncSessionLocal() as db:
         habit = (await db.execute(select(Habit).where(
             Habit.id == habit_id,
@@ -490,19 +508,22 @@ async def _save_checkin(user_id: int, habit_id: int, day: date, status: LogStatu
         ))).scalar_one_or_none()
         if habit is None:
             return False
-
-        log = (await db.execute(select(HabitLog).where(
-            HabitLog.habit_id == habit_id,
-            HabitLog.user_id == user_id,
-            HabitLog.log_date == day,
-        ))).scalar_one_or_none()
-        if log is None:
-            db.add(HabitLog(
-                habit_id=habit_id, user_id=user_id, log_date=day, status=status,
-            ))
-        else:
-            log.status = status
-            log.logged_at = utcnow()
+        created = habit.created_at
+        if created is not None:
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if day < created.astimezone(tz).date():
+                return False
+        if day > today:
+            return False
+        statement = pg_insert(HabitLog).values(
+            habit_id=habit_id, user_id=user_id, log_date=day,
+            status=status, logged_at=utcnow(),
+        )
+        await db.execute(statement.on_conflict_do_update(
+            index_elements=[HabitLog.habit_id, HabitLog.log_date],
+            set_={"status": status, "logged_at": utcnow()},
+        ))
         await db.commit()
 
     await cancel_later_habit_reminder(user_id, habit_id, day)
@@ -575,17 +596,28 @@ async def habit_ping_action(cb: CallbackQuery):
 @router.callback_query(F.data.startswith("log:"))
 async def log_habit(cb: CallbackQuery):
     try:
-        _, hid_str, status_str = cb.data.split(":")
+        parts = cb.data.split(":")
+        if len(parts) == 3:
+            _, hid_str, status_str = parts
+            day_str = None
+        elif len(parts) == 4:
+            _, hid_str, day_str, status_str = parts
+        else:
+            raise ValueError
         hid, status = int(hid_str), LogStatus(status_str)
     except (ValueError, AttributeError):
         await cb.answer("Invalid check-in.", show_alert=True)
         return
     tz = await get_user_tz(cb.from_user.id)
-    today = datetime.now(tz).date()
-    if not await _save_checkin(cb.from_user.id, hid, today, status):
-        await cb.answer("Habit not found.", show_alert=True)
+    try:
+        day = datetime.strptime(day_str, "%Y%m%d").date() if day_str else datetime.now(tz).date()
+    except ValueError:
+        await cb.answer("Invalid day.", show_alert=True)
+        return
+    if not await _save_checkin(cb.from_user.id, hid, day, status):
+        await cb.answer("Habit or day unavailable.", show_alert=True)
         return
 
     await cb.answer("Logged.")
-    text, kb = await build_today_view(cb.from_user.id)
+    text, kb = await build_today_view(cb.from_user.id, day=day)
     await cb.message.edit_text(text, parse_mode="HTML", reply_markup=kb)

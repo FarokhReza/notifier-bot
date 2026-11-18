@@ -7,96 +7,196 @@
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 24px 20px; font: 16px system-ui, sans-serif;
-      color: var(--tg-theme-text-color, #17202a);
-      background: var(--tg-theme-bg-color, #fff); }
-    main { max-width: 480px; margin: 0 auto; }
-    h1 { font-size: 24px; margin: 12px 0; }
-    p { color: var(--tg-theme-hint-color, #666); line-height: 1.45; }
-    label { display: block; font-weight: 600; margin: 24px 0 8px; }
-    input, select { display: block; width: 100%; padding: 12px; font: inherit;
-      border-radius: 12px; border: 1px solid var(--tg-theme-hint-color, #aaa);
-      color: inherit; background: var(--tg-theme-secondary-bg-color, #f4f4f4); }
-    select { margin-top: 12px; min-height: 220px; }
-    option { padding: 8px; }
-    button { width: 100%; margin-top: 24px; padding: 15px; border: 0; border-radius: 12px;
-      color: var(--tg-theme-button-text-color, #fff);
-      background: var(--tg-theme-button-color, #2481cc); font: 600 17px system-ui; }
-    #error { color: #c0392b; min-height: 1.4em; }
+    body { margin: 0; padding: 22px 16px 24px; font: 16px system-ui, sans-serif;
+      color: var(--tg-theme-text-color, #17202a); background: var(--tg-theme-bg-color, #fff); }
+    main { max-width: 720px; margin: 0 auto; }
+    .eyebrow { color: #e95420; font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+    h1 { font-size: 27px; margin: 7px 0 6px; }
+    p { color: var(--tg-theme-hint-color, #64748b); line-height: 1.4; margin: 0 0 16px; }
+    .map-wrap { position: relative; overflow: hidden; border: 1px solid #c5d6de; border-radius: 12px;
+      background: #cfe3eb; }
+    #world { display: block; width: 100%; aspect-ratio: 2 / 1; touch-action: none; cursor: crosshair; }
+    #world.dragging { cursor: grabbing; }
+    #world path { fill: #f6f2e9; stroke: #aab5ae; stroke-width: .55; vector-effect: non-scaling-stroke; }
+    #world path:hover { fill: #f9dfce; }
+    #pin { fill: #e95420; stroke: white; stroke-width: 2.5; vector-effect: non-scaling-stroke;
+      pointer-events: none; filter: drop-shadow(0 2px 2px #0008); }
+    .zoom { position: absolute; top: 10px; right: 10px; display: grid; gap: 4px; }
+    .zoom button { width: 38px; height: 38px; border: 0; border-radius: 8px; background: #fff;
+      color: #17202a; box-shadow: 0 1px 5px #0004; font: 600 26px system-ui; line-height: 1; }
+    .credit { position: absolute; right: 4px; bottom: 3px; font-size: 10px;
+      color: #31444b; background: #ffffffe6; padding: 2px 4px; }
+    .choice { margin-top: 16px; padding: 16px 18px; border: 1px solid #e9542066;
+      border-radius: 12px; background: var(--tg-theme-secondary-bg-color, #f8f6f4); }
+    .choice small { display: block; color: var(--tg-theme-hint-color, #64748b); }
+    #zone { display: block; margin: 5px 0; font-size: 22px; overflow-wrap: anywhere; }
+    #local-time { display: block; margin-top: 8px; font-size: 15px; }
+    #save { width: 100%; margin-top: 14px; padding: 15px; border: 0; border-radius: 12px;
+      background: #e95420; color: #fff; font: 600 17px system-ui; }
+    #save:disabled { opacity: .55; }
+    #error { min-height: 1.4em; margin: 8px 0 0; color: #c0392b; }
   </style>
 </head>
 <body><main>
-  <h1>Choose your timezone</h1>
-  <p>Search for your city, check its current local time, then save it to the bot.</p>
-  <label for="search">City or timezone</label>
-  <input id="search" type="search" autocomplete="off" placeholder="For example: Tehran, London, New York">
-  <select id="zones" size="9" aria-label="Timezones"></select>
-  <p id="preview" aria-live="polite"></p>
+  <div class="eyebrow">Location &amp; time zone</div>
+  <h1>Where are you?</h1>
+  <p>Tap your country on the map. Zoom in near a time zone border.</p>
+  <div class="map-wrap">
+    __WORLD_SVG__
+    <div class="zoom" aria-label="Map zoom controls">
+      <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+      <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+    </div>
+    <span class="credit">Map: Natural Earth, public domain</span>
+  </div>
+  <div class="choice" aria-live="polite">
+    <small>Selected time zone</small>
+    <strong id="zone"></strong>
+    <span id="local-time"></span>
+  </div>
   <button id="save" type="button">Use this timezone</button>
   <p id="error" role="alert"></p>
 </main>
 <script>
   const tg = window.Telegram?.WebApp;
-  const zones = __TIMEZONES__;
-  const params = new URLSearchParams(location.search);
-  const list = document.getElementById('zones');
-  const search = document.getElementById('search');
-  const preview = document.getElementById('preview');
+  const svg = document.getElementById('world');
   const error = document.getElementById('error');
   const save = document.getElementById('save');
-  let selected = zones.includes(params.get('tz')) ? params.get('tz') : 'UTC';
+  const pin = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  pin.id = 'pin';
+  pin.setAttribute('r', '8');
+  pin.setAttribute('visibility', 'hidden');
+  svg.appendChild(pin);
+  let selected = new URLSearchParams(location.search).get('tz') || 'UTC';
+  let zoom = 1;
+  let box = { x: 0, y: 0, w: 1080, h: 540 };
+  let pointer = null;
+  let requestNumber = 0;
 
-  function showPreview() {
+  function pointAt(clientX, clientY) {
+    const point = svg.createSVGPoint();
+    point.x = clientX;
+    point.y = clientY;
+    return point.matrixTransform(svg.getScreenCTM().inverse());
+  }
+  function setViewBox() {
+    box.x = Math.max(0, Math.min(1080 - box.w, box.x));
+    box.y = Math.max(0, Math.min(540 - box.h, box.y));
+    svg.setAttribute('viewBox', `${box.x} ${box.y} ${box.w} ${box.h}`);
+  }
+  function zoomAt(next, clientX, clientY) {
+    next = Math.max(1, Math.min(6, next));
+    if (next === zoom) return;
+    const point = pointAt(clientX, clientY);
+    const xShare = (point.x - box.x) / box.w;
+    const yShare = (point.y - box.y) / box.h;
+    zoom = next;
+    box.w = 1080 / zoom;
+    box.h = 540 / zoom;
+    box.x = point.x - xShare * box.w;
+    box.y = point.y - yShare * box.h;
+    setViewBox();
+  }
+  function showTimezone(zone) {
+    selected = zone;
+    document.getElementById('zone').textContent = zone;
     try {
-      const local = new Intl.DateTimeFormat(undefined, {
-        timeZone: selected, dateStyle: 'medium', timeStyle: 'short'
-      }).format(new Date());
-      preview.textContent = selected + ' · ' + local;
-    } catch (_) {
-      preview.textContent = selected;
+      document.getElementById('local-time').textContent =
+        'Local time · ' + new Intl.DateTimeFormat(undefined, {
+          timeZone: zone, dateStyle: 'medium', timeStyle: 'short'
+        }).format(new Date());
+    } catch (_) { document.getElementById('local-time').textContent = ''; }
+  }
+  async function chooseAt(clientX, clientY) {
+    const point = pointAt(clientX, clientY);
+    const latitude = 90 - point.y / 3;
+    const longitude = point.x / 3 - 180;
+    const thisRequest = ++requestNumber;
+    save.disabled = true;
+    error.textContent = 'Finding timezone…';
+    try {
+      const params = new URLSearchParams({ lat: latitude.toFixed(5), lon: longitude.toFixed(5) });
+      const response = await fetch(`/miniapp/timezone-at?${params}`);
+      if (!response.ok) throw new Error('No timezone found here. Tap another place on land.');
+      const result = await response.json();
+      if (thisRequest !== requestNumber) return;
+      showTimezone(result.timezone);
+      pin.setAttribute('cx', point.x);
+      pin.setAttribute('cy', point.y);
+      pin.setAttribute('visibility', 'visible');
+      error.textContent = '';
+    } catch (problem) {
+      if (thisRequest === requestNumber) error.textContent = problem.message || 'Could not find this timezone.';
+    } finally {
+      if (thisRequest === requestNumber) save.disabled = false;
     }
   }
-
-  function render() {
-    const query = search.value.trim().toLowerCase().replaceAll(' ', '_');
-    const matches = zones.filter(zone => zone.toLowerCase().includes(query));
-    if (matches.length && !matches.includes(selected)) {
-      selected = matches[0];
-      showPreview();
-    }
-    list.replaceChildren();
-    const visible = matches.slice(0, 150);
-    if (matches.includes(selected) && !visible.includes(selected)) visible.unshift(selected);
-    for (const zone of visible) {
-      const option = document.createElement('option');
-      option.value = zone;
-      option.textContent = zone.replaceAll('_', ' ');
-      option.selected = zone === selected;
-      list.append(option);
-    }
-    save.disabled = matches.length === 0;
-    error.textContent = matches.length === 0 ? 'No matching timezone found.' : '';
-  }
-
-  search.addEventListener('input', render);
-  list.addEventListener('change', () => {
-    selected = list.value;
-    showPreview();
+  svg.addEventListener('pointerdown', event => {
+    svg.setPointerCapture(event.pointerId);
+    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY,
+      startX: event.clientX, startY: event.clientY,
+      onLand: event.target.tagName.toLowerCase() === 'path', moved: false };
   });
-  document.getElementById('save').addEventListener('click', () => {
-    if (!zones.includes(selected)) {
-      error.textContent = 'Choose a timezone first.';
+  svg.addEventListener('pointermove', event => {
+    if (!pointer || pointer.id !== event.pointerId) return;
+    const dx = event.clientX - pointer.x;
+    const dy = event.clientY - pointer.y;
+    if (Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) > 5)
+      pointer.moved = true;
+    if (pointer.moved && zoom > 1) {
+      const rect = svg.getBoundingClientRect();
+      box.x -= dx / rect.width * box.w;
+      box.y -= dy / rect.height * box.h;
+      setViewBox();
+      svg.classList.add('dragging');
+    }
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+  });
+  function endPointer(event) {
+    if (!pointer || pointer.id !== event.pointerId) return;
+    if (event.type === 'pointerup' && !pointer.moved && pointer.onLand)
+      chooseAt(event.clientX, event.clientY);
+    svg.classList.remove('dragging');
+    pointer = null;
+  }
+  svg.addEventListener('pointerup', endPointer);
+  svg.addEventListener('pointercancel', endPointer);
+  svg.addEventListener('wheel', event => {
+    event.preventDefault();
+    zoomAt(zoom + (event.deltaY < 0 ? 1 : -1), event.clientX, event.clientY);
+  }, { passive: false });
+  for (const [id, direction] of [['zoom-in', 1], ['zoom-out', -1]]) {
+    document.getElementById(id).addEventListener('click', () => {
+      const rect = svg.getBoundingClientRect();
+      zoomAt(zoom + direction, rect.left + rect.width / 2, rect.top + rect.height / 2);
+    });
+  }
+  save.addEventListener('click', async () => {
+    if (!tg) { error.textContent = 'Open this page from the bot in Telegram.'; return; }
+    if (tg.initDataUnsafe?.query_id) {
+      save.disabled = true;
+      error.textContent = 'Saving…';
+      try {
+        const response = await fetch('/miniapp/timezone', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ init_data: tg.initData, timezone: selected })
+        });
+        if (!response.ok) throw new Error('Could not save. Reopen the map from Settings and try again.');
+        error.textContent = 'Timezone saved.';
+        save.textContent = 'Saved';
+        window.setTimeout(() => tg.close(), 900);
+      } catch (problem) {
+        error.textContent = problem.message;
+        save.disabled = false;
+      }
       return;
     }
-    if (!tg?.sendData) {
-      error.textContent = 'Open this page from the bot in Telegram.';
-      return;
-    }
+    if (!tg.sendData) { error.textContent = 'Open this page from the bot in Telegram.'; return; }
     tg.sendData(JSON.stringify({ type: 'timezone', value: selected }));
   });
+  showTimezone(selected);
   tg?.ready();
   tg?.expand();
-  render();
-  showPreview();
 </script>
 </body></html>

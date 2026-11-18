@@ -17,6 +17,11 @@ DEFAULT_TIMEZONE = os.getenv("DEFAULT_TIMEZONE", "UTC")
 # fallback for installations that have not moved to the shared host yet.
 WEBAPP_BASE_URL = os.getenv("WEBAPP_BASE_URL", "").strip().rstrip("/")
 _legacy_webapp_url = os.getenv("WEBAPP_URL", "").strip()
+if not WEBAPP_BASE_URL and _legacy_webapp_url.startswith("https://"):
+    for suffix in ("/miniapp/clock", "/miniapp"):
+        if _legacy_webapp_url.rstrip("/").endswith(suffix):
+            WEBAPP_BASE_URL = _legacy_webapp_url.rstrip("/")[:-len(suffix)]
+            break
 WEBAPP_URL = (f"{WEBAPP_BASE_URL}/miniapp/clock" if WEBAPP_BASE_URL
               else _legacy_webapp_url)
 TIMEZONE_WEBAPP_URL = (f"{WEBAPP_BASE_URL}/miniapp/choose-timezone"
