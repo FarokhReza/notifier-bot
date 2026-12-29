@@ -22,6 +22,10 @@ async def main() -> None:
     dp.update.outer_middleware(UserLanguageMiddleware())
     register_all_routers(dp)
     await restore_schedules()
+    scheduler.add_job(
+        restore_schedules, trigger=IntervalTrigger(minutes=1), kwargs={"missing_only": True},
+        id="reconcile_reminder_schedules", replace_existing=True, coalesce=True, max_instances=1,
+    )
     await mark_unanswered_days_missed(catch_up=True)
     schedule_daily_backup()
     scheduler.add_job(

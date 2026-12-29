@@ -5,6 +5,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from html import escape
 from zoneinfo import ZoneInfo
 
+from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
@@ -14,11 +15,12 @@ from database import AsyncSessionLocal
 from models import Habit, HabitKind, HabitLog, Reminder, Task, TaskStatus, User
 from app.bot import bot, scheduler
 from app.ui.keyboards import home_nav_kb
-from app.i18n import language_for_user, normalize_language, tr
+from app.i18n import normalize_language, tr
 
 log = logging.getLogger("scheduler")
 LATER_PREFIX = "habit_later:"
 LATER_TIME = time(23, 55)
+LATER_RETRY_DELAY = timedelta(seconds=30)
 
 
 def utcnow() -> datetime:
@@ -274,17 +276,32 @@ async def cancel_later_habit_reminder(user_id: int, habit_id: int, day: date) ->
 
 
 async def fire_later_habit_reminder(reminder_id: int) -> None:
-    """Send one follow-up at 23:55, but only if today's log is still empty."""
+    """Deliver a pending follow-up while its local check-in day is still open."""
+    retry_at = None
     async with AsyncSessionLocal() as db:
         rem = (await db.execute(select(Reminder).where(
             Reminder.id == reminder_id,
-            Reminder.is_active.is_(True)
+            Reminder.is_active.is_(True),
+            Reminder.fire_at.is_not(None),
+            Reminder.delivered_at.is_(None),
         ).with_for_update())).scalar_one_or_none()
         if rem is None:
             return
         day = _later_day(rem.message)
         if day is None or rem.habit_id is None:
             return
+        user = await db.get(User, rem.user_id)
+        if user is None:
+            return
+        tz = _safe_zone(user.timezone or "UTC")
+        now = utcnow()
+        if now.astimezone(tz).date() != day:
+            rem.is_active = False
+            await db.commit()
+            return
+        if rem.fire_at > now:
+            return
+
         habit = (await db.execute(select(Habit).where(
             Habit.id == rem.habit_id, Habit.user_id == rem.user_id,
             Habit.is_active.is_(True)
@@ -294,22 +311,37 @@ async def fire_later_habit_reminder(reminder_id: int) -> None:
             HabitLog.user_id == rem.user_id,
             HabitLog.log_date == day,
         ))).scalar_one_or_none()
-        rem.is_active = False
-        await db.commit()
-        user_id, habit_id = rem.user_id, rem.habit_id
+        if habit is None or logged is not None:
+            rem.is_active = False
+            await db.commit()
+            return
 
-    if not habit or logged is not None:
-        return
-    try:
-        lang = await language_for_user(user_id)
-        await bot.send_message(
-            user_id,
-            tr("habit.followup", lang=lang, day=day.isoformat(), name=escape(habit.name)),
-            parse_mode="HTML",
-            reply_markup=habit_checkin_keyboard(habit_id, habit.kind, day, allow_later=False, lang=lang),
-        )
-    except Exception as exc:
-        log.warning("23:55 follow-up failed for %s: %s", user_id, exc)
+        lang = normalize_language(user.language)
+        try:
+            await bot.send_message(
+                rem.user_id,
+                tr("habit.followup", lang=lang, day=day.isoformat(), name=escape(habit.name)),
+                parse_mode="HTML",
+                reply_markup=habit_checkin_keyboard(habit.id, habit.kind, day, allow_later=False, lang=lang),
+            )
+        except (TelegramNetworkError, TelegramServerError, TelegramRetryAfter, TimeoutError) as exc:
+            log.warning("Follow-up %s failed temporarily: %s", reminder_id, exc)
+            delay = timedelta(seconds=exc.retry_after) if isinstance(exc, TelegramRetryAfter) else LATER_RETRY_DELAY
+            next_attempt = utcnow() + delay
+            if next_attempt.astimezone(tz).date() == day:
+                rem.fire_at = retry_at = next_attempt
+            else:
+                rem.is_active = False
+        except TelegramAPIError as exc:
+            log.warning("Follow-up %s could not be delivered: %s", reminder_id, exc)
+            rem.is_active = False
+        else:
+            rem.delivered_at = utcnow()
+            rem.is_active = False
+        await db.commit()
+
+    if retry_at is not None:
+        _schedule_later_job(reminder_id, rem.habit_id, day, retry_at)
 
 
 async def schedule_habit_reminder(rem_id: int, user_id: int, habit_id: int, t: time) -> None:
@@ -399,7 +431,16 @@ async def _schedule_today_catchup(rem: Reminder, delay_seconds: int) -> bool:
     return True
 
 
-async def restore_schedules() -> None:
+def _reminder_job_id(rem: Reminder, later_day: date | None) -> str:
+    if rem.habit_id is not None:
+        return _later_job_id(rem.habit_id, later_day) if later_day else f"habit_rem_{rem.id}"
+    if rem.task_id is not None:
+        return f"task_rem_{rem.id}"
+    return f"standalone_rem_{rem.id}"
+
+
+async def restore_schedules(*, missing_only: bool = False) -> None:
+    """Restore persisted reminders, leaving registered jobs in place during reconciliation."""
     async with AsyncSessionLocal() as db:
         rems = (await db.execute(select(Reminder).where(
             Reminder.is_active.is_(True)
@@ -409,16 +450,20 @@ async def restore_schedules() -> None:
     catchup_count = 0
     for rem in rems:
         day = _later_day(rem.message)
+        if missing_only and scheduler.get_job(_reminder_job_id(rem, day)) is not None:
+            continue
         if rem.habit_id and day is not None and rem.fire_at:
             run_at = rem.fire_at
             if run_at <= utcnow():
                 # Restart during 23:55-23:59: deliver the pending follow-up late.
                 tz = _safe_zone(await _user_tz_name(rem.user_id))
-                if datetime.now(tz).date() != day:
+                if utcnow().astimezone(tz).date() != day:
                     # A follow-up from yesterday should not stay active forever.
                     await cancel_later_habit_reminder(rem.user_id, rem.habit_id, day)
                     continue
                 run_at = utcnow() + timedelta(seconds=2)
+            if missing_only and scheduler.get_job(_reminder_job_id(rem, day)) is not None:
+                continue
             _schedule_later_job(rem.id, rem.habit_id, day, run_at)
         elif rem.habit_id and rem.time_of_day:
             await schedule_habit_reminder(rem.id, rem.user_id, rem.habit_id, rem.time_of_day)
@@ -449,11 +494,17 @@ async def reschedule_user_reminders(user_id: int) -> None:
         ))).scalars().all()
 
         deferred_jobs = []
+        now = utcnow()
         for rem in rems:
             day = _later_day(rem.message)
             if rem.habit_id and day is not None and rem.fire_at:
                 target = _later_run_at(day, tz)
-                if day == datetime.now(tz).date() and target > utcnow():
+                if day == now.astimezone(tz).date():
+                    if target <= now:
+                        target = max(rem.fire_at, now + timedelta(seconds=2))
+                        if target.astimezone(tz).date() != day:
+                            rem.is_active = False
+                            continue
                     rem.fire_at = target
                     deferred_jobs.append((rem.id, rem.habit_id, day, target))
                 else:
@@ -464,11 +515,7 @@ async def reschedule_user_reminders(user_id: int) -> None:
     catchup_count = 0
     for rem in rems:
         day = _later_day(rem.message)
-        job_id = _later_job_id(rem.habit_id, day) if rem.habit_id and day else (
-            f"habit_rem_{rem.id}" if rem.habit_id else (
-                f"task_rem_{rem.id}" if rem.task_id else f"standalone_rem_{rem.id}"
-            )
-        )
+        job_id = _reminder_job_id(rem, day)
         if scheduler.get_job(job_id):
             scheduler.remove_job(job_id)
         if rem.habit_id and day is None:

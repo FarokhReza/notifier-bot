@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
@@ -43,6 +43,7 @@ class TaskCalendarFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_month_then_day_opens_time_choices(self):
         state = AsyncMock()
         state.get_state.return_value = TaskCreateStates.due.state
+        now = datetime(2026, 11, 16, 12, tzinfo=timezone.utc)
         for data, expected in (
             ('task_pick:due:month:2026-12', 'Choose a day'),
             ('task_pick:due:date:2026-12-01', 'choose a time'),
@@ -51,7 +52,8 @@ class TaskCalendarFlowTests(unittest.IsolatedAsyncioTestCase):
                 data=data, from_user=SimpleNamespace(id=42),
                 message=SimpleNamespace(edit_text=AsyncMock()), answer=AsyncMock(),
             )
-            with patch.object(tasks, 'get_user_tz', AsyncMock(return_value=ZoneInfo('Asia/Tehran'))):
+            with patch.object(tasks, 'get_user_tz', AsyncMock(return_value=ZoneInfo('Asia/Tehran'))), \
+                 patch.object(tasks, 'utcnow', return_value=now):
                 await tasks.task_pick(cb, state)
             self.assertIn(expected, cb.message.edit_text.call_args.args[0])
         state.update_data.assert_awaited_with(picker_date='2026-12-01')

@@ -67,6 +67,15 @@ without forwarding metadata. Commands and Home keep their normal behavior.
 5. Create the database (Postgres): see `docs/setup.md`
 6. `python run.py`
 
+The bot applies pending Alembic migrations at startup. `python manage.py init`
+applies the same upgrades without starting the bot. The first run adopts an
+existing Notifier database and backfills legacy reminder delivery state where
+the tracking columns are missing.
+
+Run tests with `python -m unittest discover -s tests`. To include the migration
+integration tests, set `TEST_DATABASE_URL` to a PostgreSQL test database using
+the `postgresql+asyncpg` driver. The tests create isolated schemas there.
+
 ## Mini App setup
 
 Set `WEBAPP_BASE_URL=https://botfeatures.thez.qzz.io` in `.env`. The bot serves

@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from html import escape
 import json
+import logging
 import re
 from types import SimpleNamespace
 from aiogram import Router, F
@@ -23,6 +24,7 @@ from app.handlers._views import build_tasks_view
 from app.handlers.reply_navigation import show_actions
 
 router = Router(name="tasks")
+log = logging.getLogger(__name__)
 
 
 def miniapp_kb(tz_name: str) -> ReplyKeyboardMarkup | None:
@@ -329,7 +331,7 @@ async def task_pick(cb: CallbackQuery, state: FSMContext):
         await cb.answer("This picker expired.", show_alert=True)
         return
     tz = await get_user_tz(cb.from_user.id)
-    now = datetime.now(tz)
+    now = utcnow().astimezone(tz)
     prefix = f"task_pick:{mode}"
     if action == "noop":
         await cb.answer()
@@ -487,23 +489,24 @@ async def task_due_none(cb: CallbackQuery, state: FSMContext):
 async def _save_task(source, state: FSMContext, due):
     data = await state.get_data()
     user_id = source.from_user.id
+    rem = None
     async with AsyncSessionLocal() as db:
         task = Task(user_id=user_id, category_id=data.get("category_id"),
                     title=data["title"], description=data.get("forwarded_text"),
                     due_at=due, status=TaskStatus.OPEN)
         db.add(task)
-        await db.commit()
-        await db.refresh(task)
-        tid = task.id
-
         if due is not None:
             fire = due - timedelta(hours=1)
             if fire > utcnow():
-                rem = Reminder(user_id=user_id, task_id=tid, fire_at=fire, is_active=True)
+                rem = Reminder(user_id=user_id, task=task, fire_at=fire, is_active=True)
                 db.add(rem)
-                await db.commit()
-                await db.refresh(rem)
-                schedule_task_reminder(rem.id, user_id, tid, fire)
+        await db.commit()
+
+    if rem is not None:
+        try:
+            schedule_task_reminder(rem.id, user_id, task.id, rem.fire_at)
+        except Exception:
+            log.exception("Could not schedule saved reminder %s; reconciliation will retry", rem.id)
 
     await state.clear()
     text = tr("task.saved", title=escape(data['title']))

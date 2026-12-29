@@ -3,6 +3,9 @@ from datetime import date, datetime, time, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter
+from aiogram.methods import SendMessage
+
 from app.services import scheduler as service
 
 
@@ -76,6 +79,69 @@ class StandaloneReminderTests(unittest.IsolatedAsyncioTestCase):
              patch.object(service, '_schedule_today_catchup', AsyncMock(return_value=False)):
             await service.restore_schedules()
         schedule.assert_awaited_once_with(rem)
+
+    async def test_reconciliation_restores_missing_jobs_without_replacing_existing_jobs(self):
+        now = datetime(2026, 11, 17, 12, tzinfo=timezone.utc)
+        missing = self.reminder(id=10, task_id=7, fire_at=now)
+        existing = self.reminder(id=11, task_id=7, fire_at=now)
+        factory = self.database(reminders=[missing, existing])
+        with patch.object(service, 'AsyncSessionLocal', factory), \
+             patch.object(service, 'utcnow', return_value=now), \
+             patch.object(service, 'scheduler') as scheduler, \
+             patch.object(service, 'schedule_task_reminder') as schedule:
+            scheduler.get_job.side_effect = [None, object()]
+            await service.restore_schedules(missing_only=True)
+        schedule.assert_called_once_with(10, 42, 7, now + service.timedelta(seconds=2))
+
+    def followup(self):
+        now = datetime(2026, 11, 17, 23, 55, tzinfo=timezone.utc)
+        rem = self.reminder(habit_id=8, fire_at=now, message='habit_later:2026-11-17')
+        habit = SimpleNamespace(id=8, name='Read', kind=service.HabitKind.DO)
+        factory = self.database()
+        db = factory.return_value.__aenter__.return_value
+        db.get.return_value = SimpleNamespace(timezone='UTC', language='en')
+        db.execute.side_effect = [MagicMock(scalar_one_or_none=MagicMock(return_value=value))
+                                  for value in (rem, habit, None)]
+        return now, rem, factory, db
+
+    async def test_followup_stays_pending_until_send_succeeds(self):
+        now, rem, factory, db = self.followup()
+        error = TelegramNetworkError(SendMessage(chat_id=42, text='Read'), 'offline')
+        with patch.object(service, 'AsyncSessionLocal', factory), \
+             patch.object(service, 'utcnow', return_value=now) as clock, \
+             patch.object(service.bot, 'send_message', AsyncMock(side_effect=error)) as send, \
+             patch.object(service, '_schedule_later_job') as schedule:
+            results = list(db.execute.side_effect)
+            db.execute.side_effect = results
+            await service.fire_later_habit_reminder(rem.id)
+            self.assertTrue(rem.is_active)
+            self.assertIsNone(rem.delivered_at)
+            self.assertEqual(rem.fire_at, now + service.LATER_RETRY_DELAY)
+            db.commit.assert_awaited_once()
+            schedule.assert_called_once_with(rem.id, rem.habit_id, now.date(), rem.fire_at)
+
+            db.execute.side_effect = results
+            clock.return_value = rem.fire_at
+            send.side_effect = None
+            await service.fire_later_habit_reminder(rem.id)
+        self.assertFalse(rem.is_active)
+        self.assertEqual(rem.delivered_at, rem.fire_at)
+
+    async def test_followup_does_not_retry_past_midnight_or_on_forbidden_send(self):
+        method = SendMessage(chat_id=42, text='Read')
+        for error in (TelegramRetryAfter(method, 'rate limited', 600),
+                      TelegramForbiddenError(method, 'blocked')):
+            with self.subTest(error=type(error).__name__):
+                now, rem, factory, db = self.followup()
+                with patch.object(service, 'AsyncSessionLocal', factory), \
+                     patch.object(service, 'utcnow', return_value=now), \
+                     patch.object(service.bot, 'send_message', AsyncMock(side_effect=error)), \
+                     patch.object(service, '_schedule_later_job') as schedule:
+                    await service.fire_later_habit_reminder(rem.id)
+                self.assertFalse(rem.is_active)
+                self.assertIsNone(rem.delivered_at)
+                schedule.assert_not_called()
+                db.commit.assert_awaited_once()
 
     async def test_timezone_change_rebuilds_standalone_schedule(self):
         rem = self.reminder(message='habit_later:2026-11-11')

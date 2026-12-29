@@ -1,6 +1,6 @@
 """
 Management CLI. Usage:
-    python manage.py init      # create tables
+    python manage.py init      # apply database migrations
     python manage.py seed      # insert global categories
     python manage.py reset     # drop + recreate (DESTRUCTIVE)
     python manage.py stats     # row counts
@@ -27,7 +27,7 @@ DEFAULTS = [
 
 
 async def cmd_init():
-    print("Creating tables...")
+    print("Applying database migrations...")
     await init_db()
     print("Done.")
 

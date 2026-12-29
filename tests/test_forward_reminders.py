@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -88,9 +89,14 @@ class ForwardReminderTests(unittest.IsolatedAsyncioTestCase):
     async def test_dispatch_treats_forwarded_command_as_content(self):
         dp = Dispatcher(storage=self.storage)
         register_all_routers(dp)
+
+        async def dispatch(update_id, message):
+            async with asyncio.timeout(5):
+                await dp.feed_update(bot, Update(update_id=update_id, message=message))
+
         msg = self.message(text='/start', entities=[{'type': 'bot_command', 'offset': 0, 'length': 6}])
         with patch.object(reminders, 'get_or_create_user', AsyncMock(return_value=(SimpleNamespace(language='en'), False))), patch.object(Message, 'answer', AsyncMock()) as answer:
-            await dp.feed_update(bot, Update(update_id=1, message=msg))
+            await dispatch(1, msg)
         self.assertEqual((await self.state.get_data())['captured_text'], '/start')
         self.assertIn('How should I save this?', answer.call_args.args[0])
 
@@ -101,20 +107,20 @@ class ForwardReminderTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self.state.clear()
             with patch.object(reminders, 'get_or_create_user', AsyncMock(return_value=(SimpleNamespace(language='en'), False))), patch.object(Message, 'answer', AsyncMock()) as answer:
-                await dp.feed_update(bot, Update(update_id=2, message=self.message(forward_origin=None, **fields)))
+                await dispatch(2, self.message(forward_origin=None, **fields))
             self.assertEqual((await self.state.get_data())['captured_text'], expected)
             self.assertEqual(await self.state.get_state(), ForwardCaptureStates.choice.state)
             self.assertIn('How should I save this?', answer.call_args.args[0])
 
         # Navigation remains navigation, even with a pending reminder.
         with patch.object(Message, 'answer', AsyncMock()) as answer:
-            await dp.feed_update(bot, Update(update_id=3, message=self.message(forward_origin=None, text='🏠 Home')))
+            await dispatch(3, self.message(forward_origin=None, text='🏠 Home'))
         self.assertIsNone(await self.state.get_state())
         self.assertEqual(answer.call_args.args[0], 'Choose a section below.')
 
         # Unknown commands must not accidentally create reminders.
         with patch.object(Message, 'answer', AsyncMock()) as answer:
-            await dp.feed_update(bot, Update(update_id=4, message=self.message(forward_origin=None, text='/unknown')))
+            await dispatch(4, self.message(forward_origin=None, text='/unknown'))
         self.assertIsNone(await self.state.get_state())
         answer.assert_not_awaited()
 
@@ -122,7 +128,7 @@ class ForwardReminderTests(unittest.IsolatedAsyncioTestCase):
         await self.state.set_state(ReminderStates.frequency)
         await self.state.update_data(message='Existing quote')
         with patch.object(Message, 'answer', AsyncMock()):
-            await dp.feed_update(bot, Update(update_id=5, message=self.message(forward_origin=None, text='Another quote')))
+            await dispatch(5, self.message(forward_origin=None, text='Another quote'))
         self.assertEqual(await self.state.get_data(), {'message': 'Existing quote'})
 
     async def test_each_choice_continues_with_prefilled_text(self):
